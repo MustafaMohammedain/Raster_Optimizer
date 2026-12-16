@@ -3,6 +3,34 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Desktop app
+- **Output size estimate by grid sampling:** the figure shown before a run is now measured. Real tiles spread over the whole raster (16, then up to 64, until the 95% range is within ±5% or about 2.5 s) are encoded with the exact settings of the writer, their compressed bytes are read from the TIFF tile table (mask tiles included), and the overview levels are measured at 2× and 4× against full resolution; headers and tile tables are added. The result is “≈ 120 MB (±6%)”. On 20 test rasters the median error was under 4%. It runs automatically after Inspect and when settings change, applies pixel size and clip, and replaces the fixed per-codec ratios and the centre-window dry-run. **Sample Dry-Run** is now **Re-measure**. Results and the log show the estimate next to the real size of each raster.
+- **One option builder:** new `rasteropt/cog_options.py` builds the COG creation options and the per-tile encode options for both the writer (`cog.py`) and the estimator, so estimates always use the writer's settings.
+- **Codec Advisor sizes include the overview pyramid** (measured per codec on the first sample window) instead of a fixed note.
+
+- **Start without a Python on `PATH`:** new `Raster Optimizer.cmd` launcher finds a Python (the `py` launcher, `PATH`, then the QGIS or OSGeo4W Python) and starts the app, so a PC with only QGIS works.
+- **GDAL environment dialog:** when a Python has no pip, **Install GDAL** first tries `python -m ensurepip --upgrade`. New **Install from file…** installs a downloaded GDAL `.whl` offline (`--no-index`), after checking it matches the Python's tag.
+- **Pinned GDAL wheel release:** the wheel is taken from the tested `cgohlke/geospatial-wheels` release (`PINNED_WHEELS_RELEASE`) instead of `latest`, and the log shows its GDAL version before installing.
+
+### Shared engine & CLI
+- **4th band choice:** new `fourth_band` setting (`auto` / `data` / `alpha`, CLI `--fourth-band`) for 8-bit 4-band rasters, in Optimize and Compress. `data` keeps band 4 as a lossless band even when it is marked alpha (NIR, a 4th measurement). `alpha` uses an unmarked band 4 as the transparency mask, so RGB can go to JPEG. `auto` keeps the earlier behaviour. The desktop app shows the choice when a queued raster is 8-bit with 4 bands.
+
+### QGIS plugin
+- **The toolbar icon opens a workspace window that docks.** It works like Flight Planner and Raster Shifter: a list of input rasters (from the project, files or a folder), a tab for Optimize (COG) and one for Compress (GeoTIFF), and an output box. **Dock** / **Float** moves it into the QGIS side pane and back, and it remembers which. **Pin on top** and **Processing…** (this tool's dialog with these settings, for batch and models) are there too. Runs go through the same Processing algorithms in a QGIS background task. **Inspect** and **Codec Advisor** run on the selected raster and show their report in the panel. Raster › Raster Optimizer lists the workspace, then the four tools' Processing dialogs.
+- **New tools: Inspect raster and Codec Advisor**, as Processing algorithms with an HTML report: COG validation, streaming checks and GIS notes; codec sizes, speed and error, scaled to the whole raster as a COG.
+- **Optimize (COG):** new pixel size and resampling method, and clip to polygons. Any polygon layer works: memory, database and web layers, and "selected features only", go through a temporary GeoPackage. There is a SQL filter, an outside mode, NoData, crop and all-touched.
+- **Both tools:** new 4th-band choice and sparse tiles, under Advanced. A codec this QGIS's GDAL can't write is marked in the menu and refused with the reason. It keeps its place, so saved models and scripts still pass the same index.
+- **Build fix:** the plugin zip now also ships `cog_options.py`, which `cog.py` imports, plus `inspector.py` and `bench.py`.
+
+### RustGIS plugin
+- **Sparse tiles and the resampling method** for a new pixel size: `sparse_tiles` and `pixel_resampling`, in all Optimize and Compress tools and active-layer commands.
+
+### Documentation & tests
+- New `docs/parity.md`: what each front-end (desktop, CLI, QGIS, RustGIS) offers, the defaults that still differ, and what is left (clip in RustGIS).
+- New `tests/test_cross_engine.py`: the same rasters through the GDAL engine and the rasterio engine must give the same codec and sizes within 2 percent (5 percent for DEFLATE, which depends on each build's zlib). New `tests/test_fourth_band.py`. The QGIS test now finds OSGeo4W's Processing plugin, and checks the new options, Inspect, the Codec Advisor and the workspace (47 checks).
+
 ## 1.0.6 — 2026-12-08
 
 ### Desktop app

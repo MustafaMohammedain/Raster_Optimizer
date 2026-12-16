@@ -5,7 +5,9 @@ import os
 from qgis.core import QgsProcessingProvider
 from qgis.PyQt.QtGui import QIcon
 
+from .algorithms.codec_advisor import CodecAdvisor
 from .algorithms.compress_geotiff import CompressGeoTiff
+from .algorithms.inspect_raster import InspectRaster
 from .algorithms.optimize_cog import OptimizeToCog
 
 HERE = os.path.dirname(__file__)
@@ -36,3 +38,5 @@ class RasterOptimizerProvider(QgsProcessingProvider):
     def loadAlgorithms(self):  # noqa: N802 (QGIS name)
         self.addAlgorithm(OptimizeToCog())
         self.addAlgorithm(CompressGeoTiff())
+        self.addAlgorithm(InspectRaster())
+        self.addAlgorithm(CodecAdvisor())

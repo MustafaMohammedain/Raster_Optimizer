@@ -54,7 +54,7 @@ function renderDeps() {
         </div>
         <div class="cacts">
           ${c.ok && !c.current ? `<button class="btn sm primary" type="button" data-duse="${c.index}">Use</button>` : ''}
-          ${!c.ok && c.kind === 'python' && c.pip ? `<button class="btn sm" type="button" data-dinst="${c.index}" ${d.busy ? 'disabled' : ''}>Install GDAL</button>` : ''}
+          ${!c.ok && c.kind === 'python' ? `<button class="btn sm" type="button" data-dinst="${c.index}" ${d.busy ? 'disabled' : ''}>Install GDAL</button><button class="btn sm ghost" type="button" data-dwhl="${c.index}" ${d.busy ? 'disabled' : ''} title="Offline: install a GDAL .whl you downloaded">Install from file&hellip;</button>` : ''}
           ${c.ok && c.pip && !c.numpy ? `<button class="btn sm ghost" type="button" data-dpkg="${c.index}:numpy" ${d.busy ? 'disabled' : ''}>+ NumPy</button>` : ''}
           ${c.ok && c.pip && !c.psutil ? `<button class="btn sm ghost" type="button" data-dpkg="${c.index}:psutil" ${d.busy ? 'disabled' : ''}>+ psutil</button>` : ''}
         </div>
@@ -62,6 +62,19 @@ function renderDeps() {
     }).join('');
     list.querySelectorAll('[data-duse]').forEach(b => b.onclick = () => api('/api/deps/use', { index: Number(b.dataset.duse) }).then(pollOnce).catch(e => toast(e.message, 'err')));
     list.querySelectorAll('[data-dinst]').forEach(b => b.onclick = () => { $('#depsLogWrap').open = true; api('/api/deps/install_gdal', { index: Number(b.dataset.dinst) }).then(pollOnce).catch(e => toast(e.message, 'err')); });
+    list.querySelectorAll('[data-dwhl]').forEach(b => b.onclick = async () => {
+      try {
+        const r = await api('/api/pick', { kind: 'wheel' });
+        if (!r.paths?.[0]) return;
+        $('#depsLogWrap').open = true;
+        await api('/api/deps/install_wheel', { index: Number(b.dataset.dwhl), path: r.paths[0] }).then(pollOnce);
+      } catch (e) {
+        if (e.message === 'nodialog') {
+          const p = window.prompt('Full path to the GDAL .whl file:');
+          if (p) { $('#depsLogWrap').open = true; api('/api/deps/install_wheel', { index: Number(b.dataset.dwhl), path: p }).then(pollOnce).catch(err => toast(err.message, 'err')); }
+        } else toast(e.message, 'err');
+      }
+    });
     list.querySelectorAll('[data-dpkg]').forEach(b => b.onclick = () => {
       const [i, pkg] = b.dataset.dpkg.split(':');
       $('#depsLogWrap').open = true;
@@ -188,6 +201,7 @@ async function pollOnce() {
       renderFormVisibility();
       renderPresetState();
       renderDiskBudget();
+      scheduleEstimate();
       renderRunState();
       renderBench();
       if (S.engine && S.files.length) {

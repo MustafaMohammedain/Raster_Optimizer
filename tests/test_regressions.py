@@ -785,3 +785,71 @@ cog.COGConverter().run(json.loads(sys.argv[1]), FB())
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupWithoutPipTests(unittest.TestCase):
+    """Phase 5: pinned wheel release, ensurepip fallback, local wheel install."""
+
+    def test_wheel_release_is_pinned(self):
+        self.assertIn("/releases/tags/" + engine.PINNED_WHEELS_RELEASE, engine.WHEELS_API)
+        self.assertNotIn("/latest", engine.WHEELS_API)
+
+    def test_wheel_gdal_version(self):
+        self.assertEqual(engine.wheel_gdal_version("gdal-3.13.3-cp312-cp312-win_amd64.whl"), "3.13.3")
+        self.assertEqual(engine.wheel_gdal_version("C:/x/gdal-3.9.0-cp311-cp311-win_amd64.whl"), "3.9.0")
+        self.assertIsNone(engine.wheel_gdal_version("numpy-2.0-cp312-cp312-win_amd64.whl"))
+        self.assertIsNone(engine.wheel_gdal_version("gdal-3.13.3.tar.gz"))
+
+    def _deps(self, info):
+        deps = ro_app.DepsManager.__new__(ro_app.DepsManager)
+        deps.cands = [dict(python="py.exe", kind="python", info=info)]
+        deps.lock = threading.Lock()
+        deps.busy = ""
+        deps._log = lambda *a, **k: None
+        return deps
+
+    def test_local_wheel_rejects_wrong_python_tag(self):
+        with tempfile.TemporaryDirectory() as d:
+            whl = Path(d) / "gdal-3.13.3-cp313-cp313-win_amd64.whl"
+            whl.write_bytes(b"x")
+            deps = self._deps({"tag": "cp312", "version": "3.12.1", "pip": True})
+            with self.assertRaises(ro_app.AppError):
+                deps.install_wheel_file(0, str(whl))
+
+    def test_local_wheel_rejects_non_wheel(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "readme.txt"
+            f.write_bytes(b"x")
+            deps = self._deps({"tag": "cp312", "pip": True})
+            with self.assertRaises(ro_app.AppError):
+                deps.install_wheel_file(0, str(f))
+
+    def test_local_wheel_installs_offline(self):
+        with tempfile.TemporaryDirectory() as d:
+            whl = Path(d) / "gdal-3.13.3-cp312-cp312-win_amd64.whl"
+            whl.write_bytes(b"x")
+            deps = self._deps({"tag": "cp312", "version": "3.12.1", "pip": True})
+            deps._rescan_inline = lambda: None
+            deps._bg = lambda label, fn: fn()
+            with mock.patch.object(deps, "_pip") as pip:
+                deps.install_wheel_file(0, str(whl))
+            args = pip.call_args[0][1]
+            self.assertIn("--no-index", args)
+            self.assertEqual(args[-1], os.path.normpath(str(whl)))
+
+    def test_missing_pip_tries_ensurepip(self):
+        deps = self._deps({"tag": "cp312", "pip": False})
+        cand = deps.cands[0]
+        with mock.patch.object(engine, "ensure_pip", return_value=(True, "ok")) as ep:
+            deps._ensure_pip(cand)
+        ep.assert_called_once()
+        self.assertTrue(cand["info"]["pip"])
+        with mock.patch.object(engine, "ensure_pip", return_value=(False, "no ensurepip")):
+            deps2 = self._deps({"tag": "cp312", "pip": False})
+            with self.assertRaises(ro_app.AppError):
+                deps2._ensure_pip(deps2.cands[0])
+
+    def test_launcher_present(self):
+        text = (PROJECT_DIR / "Raster Optimizer.cmd").read_text(encoding="utf-8")
+        for needle in ("pyw", "QGIS", "OSGeo4W", "Raster Optimizer.pyw"):
+            self.assertIn(needle, text)

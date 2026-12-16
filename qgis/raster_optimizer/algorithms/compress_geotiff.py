@@ -3,7 +3,8 @@ from qgis.core import (QgsProcessingParameterBoolean, QgsProcessingParameterEnum
                        QgsProcessingParameterNumber)
 
 from ..engine import compress
-from .base import BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, double_type, integer_type
+from .base import (BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, checked_codec, codec_labels, double_type,
+                   integer_type)
 
 CODECS = [("AUTO", "Auto-route (a codec for each raster, by its data type)"),
           ("DEFLATE", "DEFLATE (lossless)"), ("ZSTD", "ZSTD (lossless, fast)"), ("LZW", "LZW (lossless)"),
@@ -56,7 +57,7 @@ class CompressGeoTiff(EngineAlgorithm):
 
     def initAlgorithm(self, config=None):  # noqa: N802 (QGIS name)
         self.add_input_parameters()
-        self.addParameter(QgsProcessingParameterEnum(self.CODEC, "Codec", [t for _, t in CODECS], defaultValue=1))
+        self.addParameter(QgsProcessingParameterEnum(self.CODEC, "Codec", codec_labels(CODECS), defaultValue=1))
         self.addParameter(QgsProcessingParameterNumber(self.ZLEVEL, "DEFLATE level (1-9)", integer_type(), 6,
                                                        minValue=1, maxValue=9))
         self.addParameter(QgsProcessingParameterNumber(self.ZSTD_LEVEL, "ZSTD level (1-22)", integer_type(), 9,
@@ -76,11 +77,13 @@ class CompressGeoTiff(EngineAlgorithm):
                                                      defaultValue=0))
         self.addParameter(advanced(QgsProcessingParameterBoolean(
             self.KEEP_SMALLER, "Keep the original when the output is not smaller", False)))
+        self.add_band_parameters()
         self.add_output_parameters()
 
     def processAlgorithm(self, parameters, context, feedback):  # noqa: N802 (QGIS name)
         not_files, cfg = self.common_cfg(parameters, context)
-        codec = CODECS[self.parameterAsEnum(parameters, self.CODEC, context)][0]
+        codec = checked_codec(CODECS, self.parameterAsEnum(parameters, self.CODEC, context))
+        cfg.update(self.band_cfg(parameters, context))
         cfg.update(
             mode="compress",
             auto_route=codec == "AUTO",

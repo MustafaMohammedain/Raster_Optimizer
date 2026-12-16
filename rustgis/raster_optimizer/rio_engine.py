@@ -293,6 +293,12 @@ def _has_per_dataset_mask(ds: rasterio.DatasetReader) -> bool:
     )
 
 
+def _resolve_pixel_resampling(mode: str, ovr_res: str) -> str:
+    """Resampling for the pixel-size warp: AUTO keeps the overview method; otherwise the chosen one."""
+    m = str(mode or "AUTO").strip().upper()
+    return m if m in _RESAMPLING_MAP else ovr_res
+
+
 def _resolve_ovr_resampling(mode: str, has_ct: bool, nbits: int | None, dtype_name: str) -> str:
     m = str(mode or "AUTO").upper()
     if m in ("AVERAGE", "NEAREST", "BILINEAR", "CUBIC"):
@@ -890,6 +896,7 @@ def optimize_one_cog(
     resampling: str = "AUTO",
     mask_black: bool = False,
     pixel_size: float | None = None,
+    pixel_resampling: str = "AUTO",
     sparse_tiles: bool = False,
     fourth_band: str = "auto",
     progress: Callable[[str], None] | None = None,
@@ -1034,7 +1041,7 @@ def optimize_one_cog(
             src_path,
             stage_dir,
             pixel_size=pixel_size,
-            warp_resampling=ovr_res,
+            warp_resampling=_resolve_pixel_resampling(pixel_resampling, ovr_res),
             mask_black=mask_black,
             force_alpha_last=force_alpha_last,
         )

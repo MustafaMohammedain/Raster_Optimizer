@@ -125,7 +125,7 @@
 
         <div class="drop-zone" id="dropZone" hidden>
           <span id="dropZoneTxt">Drop more rasters or folders here to add them</span>
-          <button class="btn sm" id="btnDryRun" type="button">Sample Dry-Run</button>
+          <button class="btn sm" id="btnDryRun" type="button" title="Measure the output size again">Re-measure</button>
         </div>
         <section class="sum-strip" id="sumStrip" aria-label="Batch summary" hidden>
           <div class="sum-tile"><span>Input</span><b id="sumIn"></b><small id="sumInSub"></small></div>
@@ -323,6 +323,15 @@
                   </div>
                   <input id="f_max_z_error" type="number" min="0" step="any" placeholder="0 (lossless)" data-k="max_z_error">
                   <span class="whisper" id="mzeWhisper"></span>
+                </div>
+
+                <div class="field" id="rowFourthBand">
+                  <label class="plbl" for="f_fourth_band"><span>4th band (4-band 8-bit)</span><button type="button" class="phelp" data-help="fourth_band" aria-label="About the 4th band">?</button></label>
+                  <select id="f_fourth_band" data-k="fourth_band">
+                    <option value="auto">Auto (as marked)</option>
+                    <option value="data">Data (keep lossless)</option>
+                    <option value="alpha">Transparency (alpha)</option>
+                  </select>
                 </div>
 
                 <div class="field" id="rowPredictor">

@@ -51,7 +51,7 @@ function wireEvents() {
     const name = window.prompt('Name this custom preset (e.g. "Drone 5cm WebP"):');
     if (!name || !name.trim()) return;
     const snap = {};
-    for (const k of ['mode','auto_route','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
+    for (const k of ['mode','auto_route','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','fourth_band','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
       snap[k] = S.form[k];
     }
     try {
@@ -112,7 +112,7 @@ function wireEvents() {
       else if (el.type === 'range' || el.type === 'number' || k === 'blocksize' || k === 'compress_blocksize') {
         S.form[k] = el.value === '' ? '' : Number(el.value);
       } else S.form[k] = el.value;
-      if (['zlevel','zstd_level','jpeg_quality','max_z_error','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
+      if (['zlevel','zstd_level','jpeg_quality','max_z_error','fourth_band','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
       if (k === 'recursive' || k === 'folder_filter') refreshFolders();
       if (k === 'output_folder' || k === 'same_folder') refreshDisk();
       if (k === 'clip_path') loadVectorInfo(el.value);

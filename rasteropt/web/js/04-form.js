@@ -11,6 +11,7 @@ function scheduleSaveForm() {
 
 function markDryRunStale() {
   if (S.dryRun) S.dryStale = true;
+  scheduleEstimate();
 }
 
 // Same rule as the engine (rasteropt/common.py route_codec): a 4th band is
@@ -125,6 +126,9 @@ function renderFormVisibility() {
   $('#rowZstdLevel').style.display = (!isCog && (auto || comp === 'ZSTD' || comp === 'LERC_ZSTD')) ? '' : 'none';
   $('#rowQuality').style.display = (auto || isLossy) ? '' : 'none';
   $('#rowMaxZError').style.display = (!auto && isLerc) ? '' : 'none';
+  // the 4th-band choice only matters for 4-band 8-bit rasters (or when it was changed)
+  const fourth = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.bands === 4 && i.dtype === 'Byte'; });
+  $('#rowFourthBand').style.display = (fourth || (S.form.fourth_band || 'auto') !== 'auto') ? '' : 'none';
   $('#rowPredictor').style.display = (!isCog && !auto && !isLossy && !isLerc) ? '' : 'none';
 
   const mzeVal = Number(f.max_z_error || 0);
@@ -325,88 +329,98 @@ function renderRecipes() {
   requestAnimationFrame(updatePresetArrows);
 }
 
-// ── Pre-Batch Sample Dry-Run Estimator & Smart Disk Budget Planner ───────────
+// ── Output size estimate (grid sampling, run in the background) & Disk Budget Planner ──
 // A raster the batch will not write with the current settings (a codec its data cannot take, or
 // outside the clip): it fails or is skipped, so it adds nothing to the output.
 function blockedFile(f, inf = S.finfo[fkey(f.path)]) {
   return !f.isdir && fileIssues(inf, f.path).some(i => i.lvl === 'err');
 }
 
+// The measured estimate of one raster, or null while it is not (or no longer) measured.
+function measuredFor(f) {
+  const dr = S.dryByFile[fkey(f.path)];
+  return dr && dr.status === 'ok' && dr.est_bytes != null && !S.dryStale ? dr : null;
+}
+
+// Bytes the raster will take, as measured by the sampler; 0 until then. There are no
+// fixed per-codec ratios any more: a number is only shown once it has been measured.
 function estimateBytesForFile(f, inf) {
   if (blockedFile(f, inf)) return 0;
-  const dr = S.dryByFile[fkey(f.path)];
-  if (dr && dr.status === 'ok' && dr.est_bytes != null && !S.dryStale) return dr.est_bytes;
-  const cfg = effectiveCfg();
-  const sz = f.size_bytes || 0;
-  if (!inf || !inf.ok) return sz * 0.55;
-  const raw = inf.raw_bytes || sz;
-  const comp = cfg.auto_route ? (routedCodecFor(inf) || 'DEFLATE') : cfg.compression;
-  let ratio = 0.45;
-  if (comp === 'JPEG') ratio = 0.08 + (cfg.jpeg_quality - 40) * 0.0022;
-  else if (comp === 'WEBP') ratio = 0.065 + (cfg.jpeg_quality - 40) * 0.0018;
-  else if (LERC.has(comp)) ratio = Number(cfg.max_z_error || 0) > 0 ? 0.22 : (inf.dtype?.startsWith('Float') ? 0.30 : 0.42);
-  else if (comp === 'ZSTD') ratio = inf.dtype?.startsWith('Float') ? 0.34 : 0.44;
-  else if (comp === 'DEFLATE') ratio = inf.dtype?.startsWith('Float') ? 0.36 : 0.46;
-  else ratio = 0.54;
-  return Math.min(raw, Math.max(4096, raw * ratio * (cfg.overviews ? 1.33 : 1.0)));
+  const dr = measuredFor(f);
+  return dr ? dr.est_bytes : 0;
+}
+
+// "+/- 6%" for a measured raster (the 95% range), or '' when it is exact or unknown.
+function estRangeText(dr) {
+  const p = dr && dr.rel_range != null ? Math.round(dr.rel_range * 100) : 0;
+  return p >= 1 ? ` (±${p}%)` : '';
 }
 
 function estimateOutputBytes() {
-  if (S.dryRun && !S.dryStale && S.dryRun.total_est_bytes != null) {
-    // the sample also measured rasters that will not be written: take them out again
-    const d = S.dryRun, all = d.sampled_count === d.total_count;
-    const ratio = d.total_src_bytes ? d.total_est_bytes / d.total_src_bytes : 0;
-    let t = d.total_est_bytes;
-    for (const x of S.files) {
-      if (!blockedFile(x)) continue;
-      const dr = S.dryByFile[fkey(x.path)];
-      t -= all ? (dr && dr.status === 'ok' && dr.est_bytes != null ? dr.est_bytes : 0) : (x.size_bytes || 0) * ratio;
-    }
-    return Math.max(0, t);
+  if (!S.dryRun || S.dryStale) return 0;
+  let t = S.dryRun.total_est_bytes || 0;
+  for (const x of S.files) {            // measured, but this raster will not be written with these settings
+    if (!x.isdir && blockedFile(x)) t -= measuredFor(x)?.est_bytes || 0;
   }
-  let sum = 0;
-  for (const x of S.files) {
-    if (x.isdir) sum += (x.size_bytes || 0) * 0.5;
-    else sum += estimateBytesForFile(x, S.finfo[fkey(x.path)]);
-  }
-  return sum;
+  return Math.max(0, t);
 }
 
-async function runDryRun() {
-  if (S.dryBusy) return;
-  if (!S.engine) { toast('Select a GDAL environment first.', 'err'); openDeps(); return; }
-  if (!S.files.length) { toast('Add at least one raster or folder first.', 'info'); return; }
+// True when the whole queue (folders included) has a current measurement.
+function estimateComplete() {
+  if (!S.dryRun || S.dryStale || !S.files.length) return false;
+  return S.files.every(x => x.isdir || blockedFile(x) || measuredFor(x));
+}
+
+let _estTimer = null, _estAgain = false;
+function scheduleEstimate() {
+  clearTimeout(_estTimer);
+  if (!S.engine || !S.files.length || jobActive()) return;
+  _estTimer = setTimeout(() => runEstimate(true), 700);
+}
+
+async function runEstimate(auto = false) {
+  if (S.dryBusy) { _estAgain = true; return; }
+  if (!S.engine) { if (!auto) { toast('Select a GDAL environment first.', 'err'); openDeps(); } return; }
+  const files = S.files.filter(x => !x.isdir).map(x => x.path);
+  const folders = S.files.filter(x => x.isdir).map(x => x.path);
+  if (!files.length && !folders.length) { if (!auto) toast('Add at least one raster first.', 'info'); return; }
+  if (jobActive()) return;
   S.dryBusy = true;
+  _estAgain = false;
   renderDiskBudget();
+  renderQueue();
   try {
-    const cfg = effectiveCfg({
-      input_files: S.files.filter(x => !x.isdir).map(x => x.path),
-      input_folders: S.files.filter(x => x.isdir).map(x => x.path),
-    });
-    const res = await api('/api/dryrun', { cfg });
-    S.dryRun = res;
-    S.dryStale = false;
+    const cfg = effectiveCfg({ input_files: files, input_folders: folders });
+    const res = await api('/api/estimate', { cfg });
+    if (_estAgain) return;                       // settings changed meanwhile: measure again below
     S.dryByFile = {};
+    let srcTotal = 0;
     for (const r of res.files || []) S.dryByFile[fkey(r.path)] = r;
-    if (res.disk && res.disk.free != null) S.disk = res.disk;
-    toast(`Sample measured in ${res.sample_ms} ms (${res.sampled_count} raster${res.sampled_count === 1 ? '' : 's'} sampled).`, 'ok');
+    for (const x of S.files) srcTotal += x.size_bytes || 0;
+    S.dryRun = { total_est_bytes: res.total_est_bytes || 0, total_count: res.count, sampled_count: res.count,
+                 total_src_bytes: srcTotal, seconds: res.seconds };
+    S.dryStale = false;
+    if (!auto) toast(`Measured ${res.count} raster${res.count === 1 ? '' : 's'} in ${res.seconds} s.`, 'ok');
   } catch (e) {
-    toast('Dry-run failed: ' + e.message, 'err');
+    if (!auto) toast('Size estimate failed: ' + e.message, 'err');
   } finally {
     S.dryBusy = false;
     renderDiskBudget();
     renderQueue();
     renderTelemetry();
     renderRunState();
+    if (_estAgain) { _estAgain = false; scheduleEstimate(); }
   }
 }
+// kept for the old button id and callers
+const runDryRun = () => runEstimate(false);
 
 function renderDiskBudget() {
   const btn = $('#btnDryRun');
   const running = jobActive();
   btn.disabled = S.dryBusy || !S.files.length || !S.engine || running;
   btn.hidden = running;
-  btn.innerHTML = S.dryBusy ? '<span class="spin" style="width:12px;height:12px"></span><span>Sampling…</span>' : 'Sample Dry-Run';
+  btn.innerHTML = S.dryBusy ? '<span class="spin" style="width:12px;height:12px"></span><span>Measuring…</span>' : 'Re-measure';
 
   const hasFiles = S.files.length > 0;
   $('#sumStrip').hidden = !hasFiles;
@@ -422,29 +436,34 @@ function renderDiskBudget() {
   const nb = blocked.length;
   const totalWritten = total - blocked.reduce((a, x) => a + (x.size_bytes || 0), 0);   // inputs that get an output
   const est = estimateOutputBytes();
-  const measured = !!(S.dryRun && !S.dryStale);
-  const stale = !!(S.dryRun && S.dryStale);
+  const measured = !!(S.dryRun && !S.dryStale) && estimateComplete();
+  const measuring = !measured && (S.dryBusy || !!S.engine);
 
   $('#sumIn').textContent = fmtBytes(total);
   $('#sumInSub').textContent = `${count} raster${count === 1 ? '' : 's'}`;
 
-  $('#sumOut').textContent = (measured ? '' : '≈ ') + fmtBytes(est);
+  $('#sumOut').textContent = measured ? '≈ ' + fmtBytes(est) : measuring ? 'measuring…' : '—';
   const outSub = $('#sumOutSub');
-  outSub.textContent = measured
-    ? `Measured (${S.dryRun.sampled_count}/${S.dryRun.total_count})` + (S.dryRun.total_est_seconds ? ` · about ${fmtTime(S.dryRun.total_est_seconds)}` : '')
-    : stale ? 'Re-sample' : 'Heuristic';
+  if (measured) {
+    const files = S.files.filter(x => !x.isdir && measuredFor(x));
+    const half = files.reduce((a, x) => a + (measuredFor(x).high_bytes - measuredFor(x).low_bytes) / 2, 0);
+    const pctR = est > 0 ? Math.round(half / est * 100) : 0;
+    outSub.textContent = `Measured on tiles of each raster${pctR >= 1 ? ` · ±${pctR}%` : ''}`;
+  } else {
+    outSub.textContent = S.engine ? 'Sampling tiles of each raster' : 'Select a GDAL environment';
+  }
   if (nb) outSub.textContent += ` · ${nb} not written`;
-  outSub.className = stale || nb ? 'warn' : '';
-  $('#sumOutTile').title = measured ? 'Measured on a sample of each raster' : 'Rough estimate. Use “Sample Dry-Run” for a closer figure.';
+  outSub.className = nb ? 'warn' : '';
+  $('#sumOutTile').title = 'Measured by encoding real tiles spread over each raster with your settings, with a 95% range';
 
   const pct = totalWritten > 0 ? Math.round((totalWritten - est) / totalWritten * 100) : 0;
-  $('#sumSave').textContent = !totalWritten ? '—' : pct >= 0 ? `${pct}% smaller` : `${-pct}% larger`;
-  $('#sumSaveTile').className = 'sum-tile' + (totalWritten && pct > 0 ? ' ok' : totalWritten && pct < 0 ? ' warn' : '');
-  $('#sumSaveSub').textContent = (measured ? 'Measured' : 'Estimated') + (nb ? ` on ${count - nb} of ${count} rasters` : '');
+  $('#sumSave').textContent = !totalWritten || !measured ? '—' : pct >= 0 ? `${pct}% smaller` : `${-pct}% larger`;
+  $('#sumSaveTile').className = 'sum-tile' + (measured && totalWritten && pct > 0 ? ' ok' : measured && totalWritten && pct < 0 ? ' warn' : '');
+  $('#sumSaveSub').textContent = (measured ? 'Measured' : 'Waiting for the measurement') + (nb ? ` on ${count - nb} of ${count} rasters` : '');
 
   const free = S.disk?.free ?? null;
   const tile = $('#sumDiskTile');
-  if (free != null && free > 0) {
+  if (free != null && free > 0 && measured) {
     const p = est / free * 100, rem = free - est;
     const cls = p >= 95 ? 'err' : p >= 70 ? 'warn' : '';
     const verdict = p >= 95 ? 'Insufficient space' : p >= 70 ? 'Disk space tight' : 'Fits comfortably';
@@ -453,6 +472,11 @@ function renderDiskBudget() {
     $('#sumDiskSub').textContent = verdict + (S.disk.drive ? ` on ${S.disk.drive}${kind}` : '');
     tile.className = 'sum-tile' + (cls ? ' ' + cls : '');
     tile.title = rem >= 0 ? `After the batch: ${fmtBytes(rem)} left` : `Short by ${fmtBytes(-rem)}`;
+  } else if (free != null && free > 0) {
+    $('#sumDisk').textContent = `${fmtBytes(free)} free`;
+    $('#sumDiskSub').textContent = 'Waiting for the size measurement';
+    tile.className = 'sum-tile';
+    tile.title = '';
   } else {
     $('#sumDisk').textContent = '—';
     $('#sumDiskSub').textContent = 'Choose an output folder for the drive check';

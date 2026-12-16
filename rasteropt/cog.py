@@ -22,11 +22,12 @@ from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
     STREAM_SRC_ROWS, EFFORT_LEVELS, IF_EXISTS, COGError)
 from .cog_clip import ClipMixin
+from .cog_options import cog_creation_options, cog_predictor
 from .cog_helpers import HelperMixin
 from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
                      file_size_bytes, fmt_bytes, gather_inputs, paths_refer_to_same_file, route_codec)
-from .compress import replace_output, resolve_predictor
+from .compress import replace_output
 
 # Debug only: nothing is shown unless the host sets up logging.
 _log = logging.getLogger(__name__)
@@ -68,6 +69,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         except (TypeError, ValueError):
             max_z_error = 0.0
         self._max_z_error = max_z_error
+        fourth_band   = str(cfg.get('fourth_band') or 'auto').lower()
+        self._fourth_band = fourth_band if fourth_band in verify.FOURTH_BAND_MODES else 'auto'
         effort        = cfg.get('effort') or 'balanced'
         if effort not in ('fast', 'balanced', 'max'):
             effort = 'balanced'
@@ -485,6 +488,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         src_ds = gdal.Open(input_path, gdal.GA_ReadOnly)
         if src_ds is None:
             raise COGError('Cannot open: {}'.format(input_path))
+        src_ds, fourth_note, retagged = verify.apply_fourth_band(src_ds, getattr(self, '_fourth_band', 'auto'))
+        if fourth_note:
+            feedback.pushInfo('  ' + fourth_note)
 
         data_type = src_ds.GetRasterBand(1).DataType
         n_bands   = src_ds.RasterCount
@@ -720,12 +726,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         #   3 = floating-point delta (Float16/32/64 - DEMs)
         #   2 = horizontal differencing (integer types)
         #   none for palette, 1-bit and complex rasters (2 is refused for 1-bit)
-        if compress in LOSSY or compress in LERC_NAMES:
-            predictor = None   # LERC carries no TIFF predictor
-        else:
-            predictor, _ = resolve_predictor('auto', dtype_nm, has_color_table=pal, nbits=nbits)
-            if predictor == '1':
-                predictor = None
+        predictor = cog_predictor(compress, dtype_nm, has_color_table=pal, nbits=nbits)
 
         # ── dynamic full-pyramid overview levels ──────────────────────────────
         ovr_levels = self._auto_levels(width, height, blocksize)
@@ -765,7 +766,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 # The pre-build route is kept for older GDAL only.
                 legacy_ovr    = not self._cog_option_supported('OVERVIEW_COMPRESS')
                 can_prebuild  = (legacy_ovr and src_writable and not src_ovr_count
-                                 and not ovr_on_disk and not warped)
+                                 and not ovr_on_disk and not warped and not retagged)
                 if not legacy_ovr:
                     reason = 'COG writer builds the overviews'
                 elif warped:
@@ -849,43 +850,18 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # IGNORE_EXISTING → OVERVIEW_COMPRESS set and must be compatible:
         #   JPEG source → JPEG (YCbCr photometric), ZSTD → ZSTD, else DEFLATE.
 
-        opts = [
-            'COMPRESS={}'.format(compress),
-            'BIGTIFF={}'.format(getattr(self, '_bigtiff', 'IF_SAFER')),
-            'BLOCKSIZE={}'.format(blocksize),
-            'NUM_THREADS={}'.format(thread_val),
-        ]
-        if predictor:
-            opts.append('PREDICTOR={}'.format(predictor))
-        if level:
-            # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
-            # is about as small as level 9 and up to ~2x faster.
-            opts.append('LEVEL={}'.format(level))
-        elif compress in LOSSY and jpeg_quality != 75:
-            opts.append('QUALITY={}'.format(jpeg_quality))
-        if compress in LERC_NAMES:
-            opts.append('MAX_Z_ERROR={:g}'.format(getattr(self, '_max_z_error', 0.0)))
-        if sparse_tiles:
-            opts.append('SPARSE_OK=TRUE')
-
-        if not build_ovr:
-            opts.append('OVERVIEWS=NONE')
-        elif use_force:
-            opts.append('OVERVIEWS=FORCE_USE_EXISTING')
-            # OVERVIEW_COMPRESS intentionally omitted - see note above
-        else:
-            opts.append('OVERVIEWS=IGNORE_EXISTING')
-            opts.append('OVERVIEW_RESAMPLING={}'.format(resampling))
-            # The COG driver's creation option is OVERVIEW_COMPRESS (GDAL 3.6+);
-            # COMPRESS_OVERVIEW is only a GTiff *config* option and is ignored
-            # here ("Warning 6: driver COG does not support creation option").
-            # Older GDAL: omit it - overviews then inherit COMPRESS.
-            if self._cog_option_supported('OVERVIEW_COMPRESS'):
-                opts.append('OVERVIEW_COMPRESS={}'.format(
-                    compress if (compress in LOSSY or compress in LERC_NAMES) else
-                    'ZSTD' if compress == 'ZSTD' else 'DEFLATE'))
-                if compress in LERC_NAMES and self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'):
-                    opts.append('MAX_Z_ERROR_OVERVIEW={:g}'.format(getattr(self, '_max_z_error', 0.0)))
+        # Built by cog_options, the same code the size estimate uses.
+        # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
+        # is about as small as level 9 and up to ~2x faster.
+        opts = cog_creation_options(
+            compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
+            max_z_error=getattr(self, '_max_z_error', 0.0), blocksize=blocksize,
+            bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
+            sparse_tiles=sparse_tiles,
+            overviews='none' if not build_ovr else 'force' if use_force else 'ignore',
+            resampling=resampling,
+            overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
+            overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
 
         feedback.pushInfo('  COG opts : {}'.format('  '.join(opts)))
 
@@ -938,7 +914,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 # threads too.  Safe - large rasters never run in parallel.
                 ovr_1thread = gdal.GetConfigOption('GDAL_NUM_THREADS')
                 gdal.SetConfigOption('GDAL_NUM_THREADS', None)
-                if not warped:
+                if not warped and not retagged:
                     # GTiff takes its thread setting when the file is opened
                     src_ds = None
                     src_ds = gdal.Open(input_path, gdal.GA_ReadOnly)

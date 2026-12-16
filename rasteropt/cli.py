@@ -48,6 +48,9 @@ def build_parser():
                     help="Pick the codec per file: JPEG for 8-bit RGB / RGB+alpha, ZSTD for float, "
                          "DEFLATE for palette / 1-bit, ZSTD for the rest (-c is then ignored).")
     pc.add_argument("--effort", choices=("fast", "balanced", "max"), default="balanced")
+    pc.add_argument("--fourth-band", choices=("auto", "data", "alpha"), default="auto",
+                    help="What band 4 of a 4-band 8-bit raster is: auto (as marked, NIR-safe), data (keep it as a "
+                         "lossless band) or alpha (transparency).")
     pc.add_argument("-q", "--quality", type=int, default=80, help="JPEG / WebP quality 1-100.")
     pc.add_argument("--max-z-error", type=float, default=0.0,
                     help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
@@ -72,6 +75,9 @@ def build_parser():
     pg.add_argument("--auto-route", action="store_true",
                     help="Pick the codec per file (same rule as cog --auto-route; -c is then ignored).")
     pg.add_argument("-l", "--level", type=int, default=6, help="DEFLATE ZLEVEL (1-9) or ZSTD_LEVEL (1-22).")
+    pg.add_argument("--fourth-band", choices=("auto", "data", "alpha"), default="auto",
+                    help="What band 4 of a 4-band 8-bit raster is: auto (as marked, NIR-safe), data (keep it as a "
+                         "lossless band) or alpha (transparency).")
     pg.add_argument("-q", "--quality", type=int, default=85, help="JPEG / WebP quality 1-100.")
     pg.add_argument("--max-z-error", type=float, default=0.0,
                     help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
@@ -190,6 +196,7 @@ def main(argv=None):
         output_suffix=args.suffix, if_exists=args.if_exists, compression=args.compression,
         auto_route=bool(args.auto_route),
         jpeg_quality=args.quality, max_z_error=getattr(args, "max_z_error", 0.0),
+        fourth_band=getattr(args, "fourth_band", "auto"),
         blocksize=args.blocksize, sparse_tiles=args.sparse,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )

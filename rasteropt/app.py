@@ -713,20 +713,62 @@ class DepsManager:
     def install_gdal(self, index):
         c = self._get(index)
         info = c.get("info") or {}
-        if c["kind"] != "python" or not info.get("pip"):
-            raise AppError("GDAL wheels can be pip-installed only into a plain Python with pip.")
+        if c["kind"] != "python":
+            raise AppError("GDAL wheels can be pip-installed only into a plain Python.")
 
         def work():
+            self._ensure_pip(c)
             self._log("Looking up GDAL wheel for {} / {} ...".format(info["tag"], info["plat"]))
             url, rel = engine.find_gdal_wheel_url(info["tag"], info["plat"])
             if not url:
-                raise AppError("No GDAL wheel for {} {} in release {}. Use OSGeo4W or QGIS instead.".format(
-                    info["tag"], info["plat"], rel))
-            self._log("Release {}: {}".format(rel, url.rsplit("/", 1)[-1]))
+                raise AppError("No GDAL wheel for {} {} in release {}. Use OSGeo4W or QGIS instead, "
+                               "or download a wheel yourself and use 'Install from file'.".format(
+                                   info["tag"], info["plat"], rel))
+            self._log("Release {}: GDAL {} ({})".format(
+                rel, engine.wheel_gdal_version(url) or "?", url.rsplit("/", 1)[-1]))
             self._pip(c, [url])
             self._rescan_inline()
 
         self._bg("Installing GDAL", work)
+
+    def install_wheel_file(self, index, path):
+        """Offline route: pip-install a GDAL .whl the user already downloaded."""
+        c = self._get(index)
+        info = c.get("info") or {}
+        if c["kind"] != "python":
+            raise AppError("GDAL wheels can be pip-installed only into a plain Python.")
+        path = os.path.normpath(path or "")
+        if not os.path.isfile(path) or not path.lower().endswith(".whl"):
+            raise AppError("Choose a GDAL .whl file.")
+        name = os.path.basename(path)
+        ver = engine.wheel_gdal_version(name)
+        if not ver:
+            raise AppError("That does not look like a GDAL wheel (expected gdal-<version>-<tags>.whl).")
+        tag = info.get("tag")
+        if tag and "-{0}-{0}-".format(tag).lower() not in name.lower():
+            raise AppError("This wheel is not built for Python {} ({}). Pick the matching file.".format(
+                info.get("version", "?"), tag))
+
+        def work():
+            self._ensure_pip(c)
+            self._log("Installing local wheel {} (GDAL {}) ...".format(name, ver))
+            self._pip(c, ["--no-index", "--find-links", os.path.dirname(path), path])
+            self._rescan_inline()
+
+        self._bg("Installing GDAL", work)
+
+    def _ensure_pip(self, cand):
+        """Make sure the candidate has pip, trying ensurepip first."""
+        if (cand.get("info") or {}).get("pip"):
+            return
+        self._log("This Python has no pip; trying: python -m ensurepip --upgrade")
+        ok, out = engine.ensure_pip(cand["python"], cand.get("env"))
+        for line in out.splitlines():
+            self._log(line)
+        if not ok:
+            raise AppError("This Python has no pip and ensurepip could not add it, so wheels cannot be "
+                           "installed into it. Use QGIS or OSGeo4W instead.")
+        cand["info"] = dict(cand.get("info") or {}, pip=True)
 
     def install_pkg(self, index, pkg):
         if pkg not in ("psutil", "numpy"):
@@ -1007,6 +1049,11 @@ class AppState:
             "@@CLIPCHECK@@", "Clip bounds check", timeout=120,
         )
 
+    def estimate(self, cfg):
+        """Size estimate by grid sampling (estimator.estimate_output), with the disk check."""
+        res = self._engine_json("--estimate", cfg or {}, "@@ESTIMATE@@", "Size estimate", timeout=300)
+        return res
+
     def dry_run(self, cfg):
         res = self._engine_json("--dryrun", cfg or {}, "@@DRYRUN@@", "Sample dry-run estimate", timeout=180)
         target_dir = (cfg or {}).get("output_folder") or ""
@@ -1137,6 +1184,10 @@ class AppState:
                 res = fd.askopenfilename(parent=root, title="Select clip polygons (vector file)", initialdir=init,
                                          filetypes=[("Vector files", "*.gpkg *.shp *.kml *.kmz *.geojson *.json *.gml *.fgb *.sqlite *.tab *.mif *.dxf"),
                                                     ("All files", "*.*")])
+                return [os.path.normpath(res)] if res else []
+            if kind == "wheel":
+                res = fd.askopenfilename(parent=root, title="Select a GDAL wheel (.whl)", initialdir=init,
+                                         filetypes=[("Python wheel", "*.whl"), ("All files", "*.*")])
                 return [os.path.normpath(res)] if res else []
             if kind == "python":
                 res = fd.askopenfilename(parent=root, title="Select python.exe", initialdir=init,
@@ -1286,6 +1337,8 @@ class Handler(BaseHTTPRequestHandler):
             return s.vector_info(b.get("path"))
         elif route == "/api/clipcheck":
             return s.clip_check(b.get("paths") or [], b.get("clip_path"), b.get("clip_layer"), b.get("clip_where"))
+        elif route == "/api/estimate":
+            return s.estimate(b.get("cfg") or b)
         elif route == "/api/dryrun":
             return s.dry_run(b.get("cfg") or b)
         elif route == "/api/fileinfo":
@@ -1318,6 +1371,8 @@ class Handler(BaseHTTPRequestHandler):
             s.deps.add_python(b.get("path") or "")
         elif route == "/api/deps/install_gdal":
             s.deps.install_gdal(b.get("index"))
+        elif route == "/api/deps/install_wheel":
+            s.deps.install_wheel_file(b.get("index"), b.get("path") or "")
         elif route == "/api/deps/install":
             s.deps.install_pkg(b.get("index"), b.get("pkg"))
         elif route == "/api/quit":

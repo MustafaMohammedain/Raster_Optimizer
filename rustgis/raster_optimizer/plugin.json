@@ -54,6 +54,13 @@
           "default": "auto"
         },
         {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "effort",
           "label": "Compression effort (DEFLATE, ZSTD, LERC_DEFLATE, LERC_ZSTD)",
           "kind": "choice",
@@ -97,6 +104,14 @@
           "label": "Target pixel size in CRS units (0 = keep original)",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "pixel_resampling",
+          "label": "Pixel size resampling method",
+          "help": "Used only with a target pixel size. AUTO = average when shrinking, bilinear when enlarging, nearest for palettes.",
+          "kind": "choice",
+          "choices": ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "CUBICSPLINE", "LANCZOS", "MODE"],
+          "default": "AUTO"
         },
         {
           "name": "out_dir",
@@ -166,6 +181,13 @@
           "default": "auto"
         },
         {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "effort",
           "label": "Compression effort (DEFLATE, ZSTD, LERC_DEFLATE, LERC_ZSTD)",
           "kind": "choice",
@@ -209,6 +231,14 @@
           "label": "Target pixel size in CRS units (0 = keep original)",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "pixel_resampling",
+          "label": "Pixel size resampling method",
+          "help": "Used only with a target pixel size. AUTO = average when shrinking, bilinear when enlarging, nearest for palettes.",
+          "kind": "choice",
+          "choices": ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "CUBICSPLINE", "LANCZOS", "MODE"],
+          "default": "AUTO"
         },
         {
           "name": "out_dir",
@@ -266,6 +296,13 @@
           "kind": "choice",
           "choices": ["auto", "data", "alpha"],
           "default": "auto"
+        },
+        {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "zlevel",
@@ -392,6 +429,13 @@
           "default": "auto"
         },
         {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "zlevel",
           "label": "DEFLATE level (1-9; DEFLATE / LERC_DEFLATE)",
           "kind": "number",
@@ -504,7 +548,7 @@
       "label": "Optimize\nActive (COG)",
       "help": "Convert an open RustGIS raster layer to a verified Cloud Optimized GeoTIFF (to a temporary file by default) and add it to the map.",
       "icon": "buffer",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"pixel_size\"?: \"number\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"pixel_size\"?: \"number\", \"pixel_resampling\"?: \"string\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -533,6 +577,13 @@
           "kind": "choice",
           "choices": ["auto", "data", "alpha"],
           "default": "auto"
+        },
+        {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "effort",
@@ -580,6 +631,14 @@
           "default": 0
         },
         {
+          "name": "pixel_resampling",
+          "label": "Pixel size resampling method",
+          "help": "Used only with a target pixel size. AUTO = average when shrinking, bilinear when enlarging, nearest for palettes.",
+          "kind": "choice",
+          "choices": ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "CUBICSPLINE", "LANCZOS", "MODE"],
+          "default": "AUTO"
+        },
+        {
           "name": "save_to_temp",
           "label": "Save to temporary file (ignored if Output folder is set)",
           "kind": "bool",
@@ -612,7 +671,7 @@
       "label": "Compress\nActive",
       "help": "Compress an open RustGIS raster layer to a smaller GeoTIFF with exact codec/predictor settings and optional size guard.",
       "icon": "bookmark",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -641,6 +700,13 @@
           "kind": "choice",
           "choices": ["auto", "data", "alpha"],
           "default": "auto"
+        },
+        {
+          "name": "sparse_tiles",
+          "label": "Sparse tiles (store empty tiles as nothing)",
+          "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "zlevel",

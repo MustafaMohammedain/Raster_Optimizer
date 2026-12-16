@@ -12,11 +12,19 @@ item or to suggest another.
   CSV result per file, for scripts and audits.
 - **Browser tests in the repository.** The interface checks used during development (batches,
   statuses, accessibility) packaged with their test-data generator, so contributors can run them.
-- **QGIS plugin on plugins.qgis.org.** Optimize (COG) and Compress (GeoTIFF) are in [`qgis/`](../qgis/README.md).
-  Next: test on Windows with QGIS 3.44 LTR and QGIS 4, publish it, then add clipping and resampling,
-  Inspect and the Codec Advisor.
+- **QGIS plugin on plugins.qgis.org.** Optimize (COG), Compress (GeoTIFF), Inspect and the Codec
+  Advisor are in [`qgis/`](../qgis/README.md), with clipping, resampling and a dockable workspace.
+  The headless test passes on QGIS 3.44 (OSGeo4W, GDAL 3.13). Next: try the workspace by hand in QGIS
+  3.44 LTR and QGIS 4, then publish.
+- **Clip in the RustGIS plugin.** The registry allows a vector reader in `requirements.txt`; see
+  [parity.md](parity.md).
 
 ## Later
+
+- **All-in-one Windows download.** A bundle with Python, GDAL and the app, for PCs with neither QGIS
+  nor Python. It needs a relocatable Python plus the pinned GDAL wheel, an installer or zip build, a
+  code-signing decision, and a licence notice for every bundled component (update
+  `THIRD_PARTY_NOTICES.md`). Not started; the `.cmd` launcher and local wheel install cover most PCs.
 
 - **Watch folders.** Point Raster Optimizer at the export folder of a processing tool (Pix4D,
   Metashape, DJI Terra). It then optimizes and checks each new raster once it is complete, with a

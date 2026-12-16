@@ -51,6 +51,44 @@ def advanced(param):
     return param
 
 
+# The engine's 4th-band choice (see engine.verify.apply_fourth_band), shared by both tools
+FOURTH_BAND = [("auto", "Auto (from how band 4 is marked and what it holds)"),
+               ("data", "Data: keep band 4 as a band, lossless (NIR, a 4th measurement)"),
+               ("alpha", "Transparency: use band 4 as the mask")]
+
+
+def gtiff_codecs():
+    """The TIFF codecs the GDAL of this QGIS can write, read from the GTiff driver itself (the
+    same check as the Codec Advisor's). LERC_ZSTD needs both LERC and ZSTD."""
+    from osgeo import gdal
+    drv = gdal.GetDriverByName("GTiff")
+    opts = ((drv.GetMetadataItem("DMD_CREATIONOPTIONLIST") or "") if drv else "").replace(" ", "")
+    return {c for c in ("DEFLATE", "ZSTD", "LZW", "JPEG", "WEBP", "LERC", "LERC_DEFLATE", "LERC_ZSTD")
+            if "<Value>{}</Value>".format(c) in opts}
+
+
+def codec_labels(codecs):
+    """The codec menu. A codec this GDAL lacks keeps its place (saved models and scripts pass the
+    menu position) and says it is missing; choosing it stops the run with that reason."""
+    have = gtiff_codecs()
+    return [t if c == "AUTO" or c in have else "{} (not in this QGIS's GDAL)".format(t) for c, t in codecs]
+
+
+def checked_codec(codecs, index):
+    code = codecs[index][0]
+    if code != "AUTO" and code not in gtiff_codecs():
+        from osgeo import gdal
+        raise QgsProcessingException(
+            "The GDAL of this QGIS ({}) cannot write {}. Choose another codec, or Auto-route."
+            .format(gdal.__version__, code))
+    return code
+
+
+def polygon_type():
+    pst = getattr(Qgis, "ProcessingSourceType", None)
+    return pst.VectorPolygon if pst is not None else QgsProcessing.SourceType.TypeVectorPolygon
+
+
 def layer_file(layer):
     """The file behind a raster layer, or None when it is not a local GDAL file."""
     if layer is None or layer.providerType() != "gdal":
@@ -99,6 +137,20 @@ class EngineAlgorithm(QgsProcessingAlgorithm):
             self.INPUT_FOLDER, "Or a folder of rasters ({})".format(FOLDER_TYPES),
             behavior=folder_behavior(), optional=True))
         self.addParameter(QgsProcessingParameterBoolean(self.RECURSIVE, "Include subfolders", False))
+
+    FOURTH_BAND = "FOURTH_BAND"
+    SPARSE_TILES = "SPARSE_TILES"
+
+    def add_band_parameters(self):
+        """4th band and sparse tiles: the same advanced settings in both tools."""
+        self.addParameter(advanced(QgsProcessingParameterEnum(
+            self.FOURTH_BAND, "4th band of 8-bit 4-band rasters", [t for _, t in FOURTH_BAND], defaultValue=0)))
+        self.addParameter(advanced(QgsProcessingParameterBoolean(
+            self.SPARSE_TILES, "Leave out empty tiles (sparse files; nodata or fully transparent)", False)))
+
+    def band_cfg(self, parameters, context):
+        return dict(fourth_band=FOURTH_BAND[self.parameterAsEnum(parameters, self.FOURTH_BAND, context)][0],
+                    sparse_tiles=self.parameterAsBool(parameters, self.SPARSE_TILES, context))
 
     def add_output_parameters(self):
         self.addParameter(QgsProcessingParameterString(self.SUFFIX, "Suffix added to each output name",

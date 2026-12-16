@@ -35,14 +35,16 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(ROOT, "qgis"))
-for p in ("/usr/share/qgis/python/plugins", os.path.join(sys.prefix, "share", "qgis", "python", "plugins")):
+for p in ("/usr/share/qgis/python/plugins", os.path.join(sys.prefix, "share", "qgis", "python", "plugins"),
+          os.path.join(os.environ.get("QGIS_PREFIX_PATH", ""), "python", "plugins")):   # OSGeo4W
     if os.path.isdir(p):
         sys.path.insert(0, p)
 
 from qgis.core import QgsApplication, QgsProcessingFeedback  # noqa: E402
-from qgis.PyQt.QtWidgets import QMainWindow, QToolBar, QToolButton  # noqa: E402
+from qgis.PyQt.QtWidgets import QMainWindow, QToolBar  # noqa: E402
 
 DATA = sys.argv[1]
+ALG_IDS = ("codecadvisor", "compressgeotiff", "inspect", "optimizecog")
 NAMES = ("terrain_dem.tif", "shaded_relief.tif", "landcover.tif")
 checks = []
 
@@ -76,6 +78,15 @@ class StandInIface:
     def addToolBarWidget(self, widget):  # noqa: N802 (QGIS name)
         return self.toolbar.addWidget(widget)
 
+    def addToolBarIcon(self, action):  # noqa: N802 (QGIS name)
+        self.toolbar.addAction(action)
+
+    def addDockWidget(self, area, dock):  # noqa: N802 (QGIS name)
+        self.window.addDockWidget(area, dock)
+
+    def removeDockWidget(self, dock):  # noqa: N802 (QGIS name)
+        self.window.removeDockWidget(dock)
+
     def removeToolBarIcon(self, action):  # noqa: N802 (QGIS name)
         self.toolbar.removeAction(action)
 
@@ -103,37 +114,35 @@ def icon_loads(icon):
 
 
 def check_interface(plugin, iface, processing):
-    """The toolbar button, the Raster menu, the icons, the dialogs and the Toolbox names."""
+    """The toolbar icon (the workspace), the Raster menu, the icons, the dialogs and the Toolbox names."""
     reg = QgsApplication.processingRegistry()
-    order = ["Optimize (COG)", "Compress (GeoTIFF)"]
+    order = ["Optimize (COG)", "Compress (GeoTIFF)", "Inspect raster", "Codec Advisor"]
     menu = [(n, a.text()) for n, a in iface.raster_menu]
-    check("Raster menu: Raster Optimizer > Optimize (COG), Compress (GeoTIFF)",
-          menu == [("Raster Optimizer", t) for t in order], menu)
-    buttons = [iface.toolbar.widgetForAction(a) for a in iface.toolbar.actions()]
-    buttons = [b for b in buttons if isinstance(b, QToolButton)]
-    ok = (len(buttons) == 1 and buttons[0].menu() is not None
-          and buttons[0].popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
-          and [a.text() for a in buttons[0].menu().actions()] == order and icon_loads(buttons[0].icon()))
-    check("toolbar: one button with the logo; a click opens Optimize (COG), Compress (GeoTIFF)", ok,
-          [(b.toolTip(), [a.text() for a in b.menu().actions()] if b.menu() else None) for b in buttons])
+    check("Raster menu: Raster Optimizer > the workspace, then the four tools",
+          menu == [("Raster Optimizer", t) for t in ["Raster Optimizer…"] + order], menu)
+    acts = iface.toolbar.actions()
+    check("toolbar: one icon, with the logo, that opens the workspace",
+          len(acts) == 1 and acts[0].text() == "Raster Optimizer…" and icon_loads(acts[0].icon()),
+          [a.text() for a in acts])
     check("menu and toolbar icons load", all(icon_loads(a.icon()) for _, a in iface.raster_menu))
 
     opened = []
     real = processing.execAlgorithmDialog
     processing.execAlgorithmDialog = lambda alg_id, parameters={}: opened.append(alg_id)
     try:
-        for _, action in iface.raster_menu:
+        for _, action in iface.raster_menu[1:]:
             action.trigger()
     finally:
         processing.execAlgorithmDialog = real
-    check("each entry opens its own tool", opened == ["rasteroptimizer:optimizecog", "rasteroptimizer:compressgeotiff"],
+    check("each tool entry opens its own tool",
+          opened == ["rasteroptimizer:" + i for i in ("optimizecog", "compressgeotiff", "inspect", "codecadvisor")],
           opened)
 
     # The dialog itself (shown, not run: exec would wait for a user).
     import processing.tools.general as general
     general.iface = iface
     titles = []
-    for alg_id in ("rasteroptimizer:optimizecog", "rasteroptimizer:compressgeotiff"):
+    for alg_id in ["rasteroptimizer:" + i for i in ("optimizecog", "compressgeotiff", "inspect", "codecadvisor")]:
         dlg = processing.createAlgorithmDialog(alg_id)
         titles.append(dlg.windowTitle() if dlg is not None else None)
         if dlg is not None:
@@ -149,13 +158,244 @@ def check_interface(plugin, iface, processing):
         if proxy.data(node) == "Raster Optimizer":
             listed = [proxy.data(proxy.index(i, 0, node)) for i in range(proxy.rowCount(node))]
     # The Toolbox sorts tools by name; a provider cannot set the order.
-    check("Processing Toolbox: Raster Optimizer > Compress (GeoTIFF), Optimize (COG)", listed == sorted(order), listed)
-    check("tool icons load", all(icon_loads(reg.algorithmById(i).icon())
-                                 for i in ("rasteroptimizer:optimizecog", "rasteroptimizer:compressgeotiff")))
+    toolbox = sorted(order)
+    check("Processing Toolbox: Raster Optimizer > Codec Advisor, Compress (GeoTIFF), Inspect raster, Optimize (COG)",
+          listed == toolbox, listed)
+    check("tool icons load", all(icon_loads(reg.algorithmById("rasteroptimizer:" + i).icon()) for i in ALG_IDS))
+
+
+def check_new_options(processing, tmp, ins, before):
+    """Pixel size, clip (a memory layer, so QGIS writes it to a temporary GeoPackage), the 4th band,
+    sparse tiles, codec availability, Inspect and the Codec Advisor."""
+    from osgeo import gdal
+    from qgis.core import QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
+    dem, rgb = ins[0], ins[1]
+
+    # pixel size: 5 m -> 20 m, average
+    out = os.path.join(tmp, "px")
+    res = processing.run("rasteroptimizer:optimizecog", {
+        "INPUT": [dem], "PIXEL_SIZE": 20.0, "PIXEL_RESAMPLING": 1, "OUTPUT": out, "LOAD": False},
+        feedback=QgsProcessingFeedback())
+    ds = gdal.Open(res["OUTPUT_FILES"][0]) if res["OUTPUT_FILES"] else None
+    gt = ds.GetGeoTransform() if ds else None
+    check("pixel size: 5 m DEM written at 20 m", gt is not None and abs(gt[1] - 20.0) < 1e-9
+          and ds.RasterXSize == 1536 // 4, (res["DONE"], gt))
+    ds = None
+
+    # clip to a polygon from a memory layer, cropped, outside transparent (RGB) / NoData (DEM)
+    ref = gdal.Open(rgb)
+    x0, px, _, y0, _, py = ref.GetGeoTransform()
+    ref = None
+    wkt = "POLYGON(({a} {b},{c} {b},{c} {d},{a} {d},{a} {b}))".format(
+        a=x0 + 100 * px, b=y0 + 100 * py, c=x0 + 612 * px, d=y0 + 612 * py)
+    layer = QgsVectorLayer("Polygon?crs=EPSG:32640&field=name:string", "aoi", "memory")
+    feat = QgsFeature(layer.fields())
+    feat.setAttributes(["A"])
+    feat.setGeometry(QgsGeometry.fromWkt(wkt))
+    layer.dataProvider().addFeatures([feat])
+    QgsProject.instance().addMapLayer(layer)
+    out = os.path.join(tmp, "clip")
+    res = processing.run("rasteroptimizer:optimizecog", {
+        "INPUT": [rgb, dem], "CLIP": layer.id(), "CLIP_WHERE": "name = 'A'", "OUTPUT": out, "LOAD": False},
+        feedback=QgsProcessingFeedback())
+    sizes = {}
+    for f in res["OUTPUT_FILES"]:
+        ds = gdal.Open(f)
+        sizes[os.path.basename(f)] = (ds.RasterXSize, ds.RasterYSize, ds.RasterCount,
+                                      ds.GetRasterBand(1).GetMaskFlags())
+        ds = None
+    check("clip: a memory layer with a SQL filter crops both rasters to the polygon",
+          res["DONE"] == 2 and all(v[:2] == (512, 512) for v in sizes.values()), (res["DONE"], sizes))
+    QgsProject.instance().removeMapLayer(layer.id())
+    check("clip: QGIS GDAL state unchanged", gdal_state() == before, gdal_state())
+
+    # 4th band as data, and sparse tiles
+    rgba = os.path.join(tmp, "rgba.tif")
+    src = gdal.Open(rgb)
+    mem = gdal.GetDriverByName("MEM").Create("", 512, 512, 4, gdal.GDT_Byte)
+    for i in range(3):
+        mem.GetRasterBand(i + 1).WriteRaster(0, 0, 512, 512, src.GetRasterBand(i + 1).ReadRaster(0, 0, 512, 512))
+    mem.GetRasterBand(4).Fill(255)
+    mem.GetRasterBand(4).SetColorInterpretation(gdal.GCI_AlphaBand)
+    mem.SetGeoTransform(src.GetGeoTransform())
+    mem.SetProjection(src.GetProjection())
+    gdal.GetDriverByName("GTiff").CreateCopy(rgba, mem)
+    mem = src = None
+    out = os.path.join(tmp, "fourth")
+    res = processing.run("rasteroptimizer:optimizecog", {
+        "INPUT": [rgba], "FOURTH_BAND": 1, "SPARSE_TILES": True, "OUTPUT": out, "LOAD": False},
+        feedback=QgsProcessingFeedback())
+    ds = gdal.Open(res["OUTPUT_FILES"][0]) if res["OUTPUT_FILES"] else None
+    got = (ds.RasterCount, ds.GetMetadataItem("COMPRESSION", "IMAGE_STRUCTURE")) if ds else None
+    check("4th band 'data': a marked alpha band is kept as a 4th lossless band", got == (4, "ZSTD"), got)
+    ds = None
+    res = processing.run("rasteroptimizer:compressgeotiff", {
+        "INPUT": [rgba], "FOURTH_BAND": 2, "CODEC": 0, "OUTPUT": os.path.join(tmp, "fourth_c"), "LOAD": False},
+        feedback=QgsProcessingFeedback())
+    ds = gdal.Open(res["OUTPUT_FILES"][0]) if res["OUTPUT_FILES"] else None
+    got = (ds.RasterCount, ds.GetRasterBand(1).GetMaskFlags()) if ds else None
+    check("4th band 'transparency' in Compress: 3 bands and a mask", got == (3, gdal.GMF_PER_DATASET), got)
+    ds = None
+
+    # codec availability: the menu keeps its order; a missing codec is marked and refused
+    import raster_optimizer.algorithms.base as base
+    real = base.gtiff_codecs
+    base.gtiff_codecs = lambda: real() - {"WEBP"}
+    try:
+        alg = QgsApplication.processingRegistry().createAlgorithmById("rasteroptimizer:optimizecog")
+        labels = alg.parameterDefinition("CODEC").options()
+        fb = QgsProcessingFeedback()
+        try:
+            processing.run(alg, {"INPUT": [rgb], "CODEC": 5, "OUTPUT": os.path.join(tmp, "nowebp"), "LOAD": False},
+                           feedback=fb)
+            refused = None
+        except Exception as exc:
+            refused = str(exc)
+    finally:
+        base.gtiff_codecs = real
+    check("codecs: one this GDAL lacks is marked, keeps its place and is refused with the reason",
+          "not in this QGIS" in labels[5] and labels[1].startswith("DEFLATE") and refused is not None
+          and "WEBP" in refused, (labels[5], refused))
+
+    # Inspect
+    out_html = os.path.join(tmp, "inspect.html")
+    res = processing.run("rasteroptimizer:inspect", {"INPUT": rgb, "OUTPUT_HTML": out_html},
+                         feedback=QgsProcessingFeedback())
+    with open(out_html, encoding="utf-8") as fh:
+        page = fh.read()
+    check("inspect: report written; a raw strip TIFF is not a COG", res["IS_COG"] is False
+          and "Streaming checks" in page and "shaded_relief.tif" in page, (res["IS_COG"], res["COMPRESSION"]))
+    cog_out = glob.glob(os.path.join(tmp, "cog", "shaded_relief_COG.tif"))[0]
+    # QGIS itself saves approximate statistics in an .aux.xml when it opens a raster as a layer;
+    # Inspect must leave that file exactly as QGIS left it.
+    from qgis.core import QgsRasterLayer
+    lyr = QgsRasterLayer(cog_out, "c")
+    del lyr
+
+    def aux():
+        if not os.path.exists(cog_out + ".aux.xml"):
+            return None
+        with open(cog_out + ".aux.xml", "rb") as fh:
+            return fh.read()
+    aux_before = aux()
+    res = processing.run("rasteroptimizer:inspect", {"INPUT": cog_out, "OUTPUT_HTML": out_html},
+                         feedback=QgsProcessingFeedback())
+    check("inspect: an Optimize output is a valid COG", res["IS_COG"] is True, res)
+    check("inspect: the .aux.xml next to the raster is as QGIS left it", aux() == aux_before)
+
+    # Codec Advisor
+    out_html = os.path.join(tmp, "advisor.html")
+    res = processing.run("rasteroptimizer:codecadvisor", {"INPUT": dem, "SAMPLE": 0, "OUTPUT_HTML": out_html},
+                         feedback=QgsProcessingFeedback())
+    with open(out_html, encoding="utf-8") as fh:
+        page = fh.read()
+    check("codec advisor: lossless pick for the DEM and a report", bool(res["BEST_LOSSLESS"])
+          and "Estimated COG size" in page, (res["BEST_LOSSLESS"], res["BEST_LOSSY"]))
+    check("inspect / advisor: QGIS GDAL state unchanged", gdal_state() == before, gdal_state())
+
+
+def wait_for(ws, timeout=300):
+    """Runs the event loop until the workspace's background task reports back."""
+    import time
+    from qgis.PyQt.QtCore import QCoreApplication
+    got = []
+    ws.finishedRun.connect(lambda ok, res: got.append((ok, res)))
+    end = time.time() + timeout
+    while not got and time.time() < end:
+        QCoreApplication.processEvents()
+        time.sleep(0.02)
+    return got[0] if got else (None, None)
+
+
+def check_workspace(plugin, iface, tmp, ins, before):
+    """The toolbar icon opens the workspace; it docks and floats; it runs the tools in a QGIS task."""
+    from qgis.core import QgsProject, QgsSettings
+    QgsSettings().setValue("raster_optimizer/docked", False)
+    iface.toolbar.actions()[0].trigger()
+    ws = plugin.workspace
+    check("workspace: the toolbar icon opens it, floating", ws is not None and ws.isVisible() and not ws.is_docked())
+    check("workspace: a tab per tool, built from the algorithms' parameters",
+          [ws.tabs.tabText(i) for i in range(ws.tabs.count())]
+          == ["Optimize (COG)", "Compress (GeoTIFF)", "Report", "Log"]
+          and {"CODEC", "PIXEL_SIZE", "CLIP", "FOURTH_BAND", "SPARSE_TILES"} <= set(ws.forms["optimizecog"].getters),
+          sorted(ws.forms["optimizecog"].getters))
+    ws.set_docked(True)
+    docked_ok = ws.is_docked() and ws._dock is not None and ws._dock.widget() is ws._body and not ws.isVisible()
+    ws.set_docked(False)
+    check("workspace: Dock moves it into a QGIS dock, Float brings it back",
+          docked_ok and not ws.is_docked() and ws._body.parent() is ws and ws.isVisible())
+    check("workspace: remembers docked / floating", str(QgsSettings().value("raster_optimizer/docked")).lower() == "false")
+
+    ws.set_files([])
+    ws.add_files(ins)
+    ws.outEdit.setText(os.path.join(tmp, "ws_cog"))
+    ws.loadChk.setChecked(True)
+    ws.tabs.setCurrentIndex(0)
+    params = ws.parameters()
+    check("workspace: parameters for Processing (inputs, output, suffix, the form)",
+          params["INPUT"] == ins and params["SUFFIX"] == "_COG" and params["CODEC"] == 0 and params["CLIP"] is None,
+          {k: params[k] for k in ("SUFFIX", "CODEC", "IF_EXISTS")})
+    n_layers = len(QgsProject.instance().mapLayers())
+    ws.run_tool()
+    ok, res = wait_for(ws)
+    check("workspace: Optimize runs in a background task and loads the outputs",
+          ok is True and res.get("DONE") == 3 and len(QgsProject.instance().mapLayers()) == n_layers + 3,
+          (ok, res and res.get("DONE")))
+    check("workspace: QGIS GDAL state unchanged after a background run", gdal_state()["options"] == before["options"]
+          and gdal_state()["cache"] == before["cache"], gdal_state())
+    # clip with "Selected features only", from the workspace (a background task): two polygons, one selected
+    from osgeo import gdal
+    from qgis.core import QgsFeature, QgsGeometry, QgsVectorLayer
+    ref = gdal.Open(ins[1])
+    x0, px, _, y0, _, py = ref.GetGeoTransform()
+    ref = None
+
+    def square(c0, c1):
+        return QgsGeometry.fromWkt("POLYGON(({a} {b},{c} {b},{c} {d},{a} {d},{a} {b}))".format(
+            a=x0 + c0 * px, b=y0 + c0 * py, c=x0 + c1 * px, d=y0 + c1 * py))
+    aoi = QgsVectorLayer("Polygon?crs=EPSG:32640&field=name:string", "aoi_sel", "memory")
+    feats = []
+    for name, (c0, c1) in (("small", (100, 356)), ("large", (0, 1536))):
+        f = QgsFeature(aoi.fields())
+        f.setAttributes([name])
+        f.setGeometry(square(c0, c1))
+        feats.append(f)
+    aoi.dataProvider().addFeatures(feats)
+    QgsProject.instance().addMapLayer(aoi)
+    aoi.selectByExpression("name = 'small'")
+    clip_box = ws.forms["optimizecog"].widgets["CLIP"]
+    clip_box.combo.setLayer(aoi)
+    clip_box.selected.setChecked(True)
+    ws.set_files([ins[1]])
+    ws.outEdit.setText(os.path.join(tmp, "ws_clip_sel"))
+    ws.loadChk.setChecked(False)
+    ws.run_tool()
+    ok, res = wait_for(ws)
+    ds = gdal.Open(res["OUTPUT_FILES"][0]) if ok and res.get("OUTPUT_FILES") else None
+    got = (ds.RasterXSize, ds.RasterYSize) if ds else None
+    ds = None
+    check("workspace: clip with 'Selected features only' uses just the selected polygon", got == (256, 256),
+          (ok, got))
+    clip_box.combo.setLayer(None)
+    clip_box.selected.setChecked(False)
+    QgsProject.instance().removeMapLayer(aoi.id())
+    ws.set_files(ins)
+
+    ws.table.selectRow(1)
+    ws.run_report("inspect")
+    ok, res = wait_for(ws)
+    check("workspace: Inspect shows its report in the Report tab",
+          ok is True and ws.tabs.currentWidget() is ws.report and "Streaming checks" in ws.report.toHtml(), ok)
+    QgsProject.instance().removeAllMapLayers()
+    ws.set_docked(True)                      # unload must take a docked workspace down too
 
 
 def main():
     QgsApplication.setPrefixPath("/usr", True)
+    # A throwaway profile, so that the QgsSettings the workspace saves (docked, output folder) never
+    # reach a real profile. QGIS reads the variable when the application is created.
+    profile = tempfile.mkdtemp(prefix="ro_qgis_profile_")
+    os.environ["QGIS_CUSTOM_CONFIG_PATH"] = profile
     app = QgsApplication([], True)          # with widgets, for the toolbar and menu checks
     app.initQgis()
     from processing.core.Processing import Processing
@@ -184,8 +424,7 @@ def main():
     plugin.initGui()
     reg = QgsApplication.processingRegistry()
     ids = sorted(a.id() for a in reg.algorithms() if a.provider() and a.provider().id() == "rasteroptimizer")
-    check("provider and algorithms registered",
-          ids == ["rasteroptimizer:compressgeotiff", "rasteroptimizer:optimizecog"], ids)
+    check("provider and algorithms registered", ids == ["rasteroptimizer:" + i for i in ALG_IDS], ids)
     print("QGIS", app.applicationVersion() if hasattr(app, "applicationVersion") else "", "GDAL", gdal.__version__)
     check_interface(plugin, iface, processing)
 
@@ -325,14 +564,23 @@ def main():
         for m, mgr in managers.items():
             m.ExceptionMgr = mgr
 
+    check_new_options(processing, tmp, ins, before)
+    check_workspace(plugin, iface, tmp, ins, before)
+
     plugin.unload()
     ids = [a.id() for a in reg.algorithms() if a.provider() and a.provider().id() == "rasteroptimizer"]
     check("unload removes the provider", not ids, ids)
     check("unload removes the toolbar button and the Raster menu entries",
           not iface.toolbar.actions() and not iface.raster_menu, (iface.toolbar.actions(), iface.raster_menu))
+    from qgis.PyQt.QtCore import QCoreApplication
+    from qgis.PyQt.QtWidgets import QDockWidget
+    QCoreApplication.processEvents()
+    docks = [d for d in iface.window.findChildren(QDockWidget) if d.objectName() == "RasterOptimizerDock" and d.isVisible()]
+    check("unload removes a docked workspace", plugin.workspace is None and not docks, docks)
     shutil.rmtree(tmp, ignore_errors=True)
     print("\n{}/{} checks passed".format(sum(checks), len(checks)))
     app.exitQgis()
+    shutil.rmtree(profile, ignore_errors=True)
     return 0 if all(checks) else 1
 
 

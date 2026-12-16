@@ -21,8 +21,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
@@ -157,6 +157,20 @@ def run_clipcheck(cfg_path):
     except Exception as exc:
         out = dict(error=str(exc) or exc.__class__.__name__)
     _emit("@@CLIPCHECK@@", out)
+    return 0
+
+
+def run_estimate(cfg_path):
+    reconfigure_utf8()
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        req = json.load(fh)
+    try:
+        _load_gdal()
+        from . import estimator
+        out = estimator.estimate_output(req)
+    except Exception as exc:
+        out = dict(error=str(exc) or exc.__class__.__name__)
+    _emit("@@ESTIMATE@@", out)
     return 0
 
 

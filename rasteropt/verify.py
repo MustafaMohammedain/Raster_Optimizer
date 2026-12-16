@@ -77,6 +77,41 @@ def alpha_looks_like_data(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
     return False
 
 
+FOURTH_BAND_MODES = ('auto', 'data', 'alpha')
+
+
+def apply_fourth_band(ds, mode):
+    """Let the user decide what the last band of a 4-band 8-bit raster is.
+
+    ``auto`` keeps the file's own marking (and the NIR-safe checks). ``data``
+    makes a band marked alpha an ordinary data band (kept lossless). ``alpha``
+    makes the 4th band transparency even when it is not marked; if it is not
+    strictly 0/255 the usual guard then keeps the raster lossless.
+
+    Returns ``(dataset, note, retagged)``. A retagged dataset is an in-memory
+    VRT over the same file, so callers must not reopen the file from its path.
+    """
+    mode = str(mode or 'auto').lower()
+    if mode not in FOURTH_BAND_MODES or mode == 'auto' or ds.RasterCount != 4:
+        return ds, None, False
+    last = ds.GetRasterBand(4)
+    if last.DataType != gdal.GDT_Byte:
+        return ds, 'Band 4 is not 8-bit: the 4th-band choice is ignored.', False
+    tagged = last.GetColorInterpretation() == gdal.GCI_AlphaBand
+    if mode == 'data' and not tagged:
+        return ds, None, False
+    if mode == 'alpha' and tagged:
+        return ds, None, False
+    vrt = gdal.Translate('', ds, format='VRT')
+    vrt.GetRasterBand(4).SetColorInterpretation(gdal.GCI_Undefined if mode == 'data' else gdal.GCI_AlphaBand)
+    if mode == 'data':
+        return vrt, 'Band 4 is treated as data (4th band: data): it is kept as a band, lossless.', True
+    note = 'Band 4 is treated as transparency (4th band: alpha).'
+    if alpha_looks_like_data(vrt):
+        note += ' It holds values other than 0 and 255, so the raster stays lossless.'
+    return vrt, note, True
+
+
 def _same_number(a, b):
     if a is None or b is None:
         return a is None and b is None

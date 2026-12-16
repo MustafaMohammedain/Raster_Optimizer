@@ -967,3 +967,39 @@ def test_lerc_cog_compress_inspect_and_handlers(tmp_path, monkeypatch):
     assert cmd_res["ok"] is True
     assert cmd_res["result"]["codec"] == "LERC_ZSTD"
     assert cmd_res["result"]["max_z_error"] == 0.01
+
+
+def test_manifest_exposes_sparse_tiles_and_pixel_resampling():
+    manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+    entries = manifest["tools"] + manifest["commands"]
+    for entry in entries:
+        fields = entry["params"] if isinstance(entry.get("params"), list) else entry.get("form", [])
+        names = {p["name"] for p in fields}
+        if entry["id"] in ("optimize-cog", "optimize-folder", "optimize-active-cog",
+                           "compress-geotiff", "compress-folder", "compress-active"):
+            assert "sparse_tiles" in names, entry["id"]
+        if entry["id"] in ("optimize-cog", "optimize-folder", "optimize-active-cog"):
+            assert "pixel_resampling" in names, entry["id"]
+    choice = next(p for p in manifest["tools"][0]["params"] if p["name"] == "pixel_resampling")
+    assert {"AUTO", "AVERAGE", "NEAREST", "LANCZOS", "MODE"} <= set(choice["choices"])
+
+
+def test_pixel_size_resampling_method_is_used(tmp_path):
+    src = _make_dem(tmp_path / "dem.tif", size=128)
+    outs = {}
+    for method in ("AVERAGE", "NEAREST"):
+        out_p = tmp_path / f"dem_{method}_COG.tif"
+        res = rio_engine.optimize_one_cog(str(src), str(out_p), codec="DEFLATE", pixel_size=30.0,
+                                          pixel_resampling=method, blocksize=256, overviews=False)
+        assert res["status"] == "OK", res
+        with rasterio.open(out_p) as ds:
+            outs[method] = ds.read(1)
+    assert outs["AVERAGE"].shape == outs["NEAREST"].shape
+    assert not np.array_equal(outs["AVERAGE"], outs["NEAREST"])   # the method reaches the warp
+
+
+def test_sparse_tiles_option_is_accepted(tmp_path):
+    src = _make_dem(tmp_path / "dem.tif", size=128)
+    res = rio_engine.optimize_one_cog(str(src), str(tmp_path / "dem_sparse_COG.tif"), codec="DEFLATE",
+                                      blocksize=256, sparse_tiles=True)
+    assert res["status"] == "OK", res

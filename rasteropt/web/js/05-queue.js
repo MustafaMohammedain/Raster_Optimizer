@@ -54,8 +54,7 @@ function renderTelemetry() {
   // small windows hide the summary strip: then the size estimate leads this line
   const totalBytes = S.files.reduce((a, x) => a + (x.size_bytes || 0), 0);
   if (totalBytes && $('#sumStrip').offsetParent === null) {
-    const measured = !!(S.dryRun && !S.dryStale);
-    parts.push(`${fmtBytes(totalBytes)} → ${measured ? '' : '≈ '}${fmtBytes(estimateOutputBytes())}`);
+    if (estimateComplete()) parts.push(`${fmtBytes(totalBytes)} → ≈ ${fmtBytes(estimateOutputBytes())}`);
   }
   const first = files[0];
   if (first) parts.push(`Named ${stemName(first.path)}${S.form.output_suffix ?? ''}.tif${fileCount > 1 ? ' and so on' : ''}`);
@@ -192,6 +191,7 @@ async function inspectQueueFiles(paths) {
     renderRunState();
     renderTelemetry();
     refreshDisk();
+    scheduleEstimate();          // measure the output size once the rasters are inspected
   } catch {}
 }
 
@@ -215,10 +215,11 @@ function queuePlan(f, inf, dr) {
   const est = estimateBytesForFile(f, inf);
   const name = codecLabel(codec);
   const lossy = LOSSY.has(codec) || isLercLossy(codec, S.form.max_z_error);
-  const tip = dr ? 'Measured on a sample of this raster' : 'Rough estimate. Use “Sample Dry-Run” for a closer figure.';
+  const tip = dr ? 'Measured by encoding real tiles spread over this raster' + (dr.rel_range ? ' (95% range shown)' : '') : 'Measuring…';
   if (blockedFile(f, inf)) return `<span class="codec${lossy ? ' lossy' : ''}">${esc(name)}</span><span class="est" title="See the status: this raster will not be written with these settings">not written</span>`;
   return `<span class="codec${lossy ? ' lossy' : ''}" title="${lossy ? (LERC.has(codec) ? 'Error-bounded lossy LERC codec' : 'Lossy codec') : 'Lossless codec'}">${esc(name)}</span>`
-    + (est ? `<span class="est" title="${esc(tip)}">${dr ? '' : '≈ '}${fmtBytes(est)}</span>` : '');
+    + (est ? `<span class="est" title="${esc(tip)}">≈ ${fmtBytes(est)}${estRangeText(dr)}</span>`
+      : (S.dryBusy || S.engine) && !(dr === null && S.dryRun && !S.dryStale) ? '<span class="est" title="Measuring the output size on real tiles">measuring…</span>' : '');
 }
 
 function renderQueue() {

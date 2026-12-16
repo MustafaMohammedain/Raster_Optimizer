@@ -10,14 +10,17 @@ QGIS, running the same engine:
 
 ## Where to find the tools
 
-- **Plugins toolbar:** the Raster Optimizer button. A click opens a menu with **Optimize (COG)** and
-  **Compress (GeoTIFF)**.
-- **Menu bar:** **Raster › Raster Optimizer**, with the same two entries.
-- **Processing Toolbox:** the **Raster Optimizer** group. The Toolbox lists tools A to Z, so Compress
-  comes first there.
+- **Plugins toolbar:** the Raster Optimizer icon opens the **workspace**: one window with a list of
+  input rasters, a tab for each tool, and an output box. It floats, or docks into the QGIS side pane
+  with **Dock** / **Float** (remembered), like Flight Planner and Raster Shifter. **Pin on top** keeps
+  it in front. **Inspect** and **Codec Advisor** run on the selected raster and show the report in
+  the window. **Processing…** opens the current tool's Processing dialog with the same settings.
+- **Menu bar:** **Raster › Raster Optimizer**: the workspace, then **Optimize (COG)**,
+  **Compress (GeoTIFF)**, **Inspect raster** and **Codec Advisor**.
+- **Processing Toolbox:** the **Raster Optimizer** group, with the four tools (listed A to Z).
 
-All three open the same tool dialog. Because the tools are Processing algorithms, they also work in
-batch mode, in the model designer and from Python:
+The workspace runs the same Processing algorithms, in a QGIS background task. Because the tools are
+Processing algorithms, they also work in batch mode, in the model designer and from Python:
 
 ```python
 processing.run("rasteroptimizer:optimizecog", {"INPUT_FOLDER": "D:/Orthos", "OUTPUT": "D:/COGs"})
@@ -40,8 +43,15 @@ processing.run("rasteroptimizer:optimizecog", {"INPUT_FOLDER": "D:/Orthos", "OUT
 
 The output is always a GeoTIFF, whatever the input format.
 
-Not in the plugin yet: clip to polygons, pixel-size resampling, the Codec Advisor and Inspect. They
-are in the desktop app.
+Optimize (COG) also offers a new pixel size with a resampling method, and a clip to polygons (any
+polygon layer, with a SQL filter, "selected features only", outside transparent or NoData, crop,
+all-touched). Both tools have the 4th-band choice and sparse tiles under Advanced. A codec this QGIS's
+GDAL cannot write is marked in the codec menu and refused with the reason.
+
+**Inspect raster** reports format, tiling, overviews, COG validation and GIS notes. **Codec Advisor**
+compares the codecs that suit a raster on sample windows (size as a COG, speed, error). Both write an
+HTML report. The desktop app's read speed test and size estimate are not in the plugin (see
+`docs/parity.md`).
 
 ## Dependencies
 
@@ -125,6 +135,13 @@ same Python for the comparison:
 ```bash
 python tools/make_sample_rasters.py <folder>          # terrain_dem.tif, shaded_relief.tif, landcover.tif
 QT_QPA_PLATFORM=offscreen python qgis/tests/test_plugin_in_qgis.py <folder>
+```
+
+On Windows with OSGeo4W, the same from a normal shell:
+
+```bat
+set QT_QPA_PLATFORM=offscreen
+C:\OSGeo4W\bin\python-qgis.bat qgis\tests\test_plugin_in_qgis.py <folder>
 ```
 
 ## Before publishing on plugins.qgis.org

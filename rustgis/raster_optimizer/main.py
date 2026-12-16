@@ -383,7 +383,9 @@ def _tool_optimize_cog(req: Request) -> ToolOutput:
         resampling=_as_text(req.params.get("resampling"), "AUTO"),
         mask_black=_as_bool(req.params.get("mask_black"), False),
         pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
+        pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+        sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
         progress=host.progress,
     )
     _record_last_output(res["output"])
@@ -458,7 +460,9 @@ def _tool_optimize_folder(req: Request) -> ToolOutput:
                 resampling=_as_text(req.params.get("resampling"), "AUTO"),
                 mask_black=_as_bool(req.params.get("mask_black"), False),
                 pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
+                pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+                sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
             )
             done += 1
             last_out = res["output"]
@@ -516,6 +520,7 @@ def _tool_compress_geotiff(req: Request) -> ToolOutput:
         ovr_resampling=_as_text(req.params.get("ovr_resampling"), "AUTO"),
         keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+        sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
         progress=host.progress,
     )
     if res["status"] == "SKIPPED_LARGER":
@@ -597,6 +602,7 @@ def _tool_compress_folder(req: Request) -> ToolOutput:
                 ovr_resampling=_as_text(req.params.get("ovr_resampling"), "AUTO"),
                 keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+                sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
             )
             if res["status"] == "SKIPPED_LARGER":
                 skipped += 1
@@ -692,7 +698,9 @@ def _cmd_optimize_active_cog(req: Request) -> dict[str, Any]:
             resampling=_as_text(req.params.get("resampling"), "AUTO"),
             mask_black=_as_bool(req.params.get("mask_black"), False),
             pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
+            pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+            sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
         )
         resolved = Path(res["output"]).resolve()
         _record_last_output(str(resolved))
@@ -769,6 +777,7 @@ def _cmd_compress_active(req: Request) -> dict[str, Any]:
             ovr_resampling=_as_text(req.params.get("ovr_resampling"), "AUTO"),
             keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
+            sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
         )
         if res["status"] == "SKIPPED_LARGER":
             msg = f"Kept Original: {layer_name}\n" + "\n".join(f"  - {n}" for n in res["notes"])

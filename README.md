@@ -68,8 +68,10 @@ COG is an OGC standard (version 1.0, 2023). Read more at [cogeo.org](https://cog
 - **Advisor.** Tries each suitable codec on sample windows of your raster and reports the estimated
   size, write and read speed, and fidelity (PSNR for 8-bit data, otherwise the largest per-pixel
   error). A read-speed test times GDAL cache and thread settings on your disk.
-- **QGIS plugin.** Optimize (COG) and Compress (GeoTIFF) inside QGIS, on the same engine: in the
-  Processing Toolbox, the Plugins toolbar and the Raster menu. See [qgis/README.md](qgis/README.md).
+- **QGIS plugin.** Optimize (COG), Compress (GeoTIFF), Inspect and the Codec Advisor inside QGIS, on
+  the same engine: a workspace window that docks into the side pane (the Plugins toolbar icon), the
+  Processing Toolbox and the Raster menu. See [qgis/README.md](qgis/README.md) and
+  [docs/parity.md](docs/parity.md).
 - **RustGIS plugin.** Optimize (COG), Compress (GeoTIFF), Inspect & COG Check, and Codec Advisor inside
   RustGIS Desktop and `rustgis-cli`. See [rustgis/README.md](rustgis/README.md).
 - **Command line.** The same batch tools without the window, for scripts and scheduled jobs.
@@ -164,11 +166,21 @@ python -m rasteropt --cli cog test_samples/usgs_3dep_1m_colorado_noncog_dem_f32.
 ## Quick start
 
 1. Download or clone this repository. Keep the `rasteropt` folder next to `Raster Optimizer.pyw`.
-2. Double-click **`Raster Optimizer.pyw`**.
+2. Double-click **`Raster Optimizer.pyw`**. With no Python installed except QGIS's, double-click
+   **`Raster Optimizer.cmd`** instead: it finds a Python (the `py` launcher, `PATH`, then QGIS or
+   OSGeo4W) and starts the app with it.
 3. If the GDAL button in the top bar is red, click it. Pick a GDAL environment, or install a GDAL
-   wheel from there.
+   wheel from there (see below).
 4. Drop rasters or folders onto the window. In the Configure panel, choose an output folder (or
    **Same folder**) and a preset, then select **Optimize to COG** or **Compress GeoTIFFs**.
+
+### Setting up GDAL
+
+| Your PC has | What to do |
+|---|---|
+| **QGIS** (or OSGeo4W) | Double-click `Raster Optimizer.cmd`. The app finds the GDAL that comes with QGIS. Nothing to install. |
+| **Python** (from python.org) | Double-click `Raster Optimizer.pyw`, open the GDAL button and press **Install GDAL**. It installs the tested wheel from [cgohlke/geospatial-wheels](https://github.com/cgohlke/geospatial-wheels) (release pinned in `rasteropt/engine.py`) and shows its GDAL version in the log first. If that Python has no pip, the app tries `python -m ensurepip` first. Offline: download the matching `gdal-…-cpXY-cpXY-win_amd64.whl` yourself and press **Install from file…**. |
+| **Neither** | Install [QGIS](https://qgis.org/download/) (the simplest route) or Python from python.org, then follow the row above. |
 
 The [user guide](docs/user-guide.md) walks through every setting.
 
@@ -220,7 +232,8 @@ All options are in the [command-line reference](docs/cli.md).
 ## Documentation
 
 - [User guide](docs/user-guide.md): every workspace and setting, keyboard shortcuts, troubleshooting.
-- [QGIS plugin](qgis/README.md): install, the two tools, how it behaves inside QGIS, tests.
+- [QGIS plugin](qgis/README.md): install, the workspace and the four tools, how it behaves inside QGIS, tests.
+- [Parity](docs/parity.md): what the desktop app, CLI, QGIS and RustGIS each offer.
 - [Command line](docs/cli.md): all commands and options.
 - [How it works](docs/architecture.md): the local server, the GDAL engine process, and the safety
   pipeline.
@@ -243,7 +256,7 @@ rasteropt/               the application package
   cli.py                 command line
   artwork.py             draws the logo (SVG and .ico)
   web/                   the interface: index.html, app.css, js/ (the script in ordered parts), fonts
-qgis/                    the QGIS plugin: Processing tools, toolbar and menu on the same engine
+qgis/                    the QGIS plugin: Processing tools and a dockable workspace on the same engine
   build_plugin.py        builds the plugin zip (copies the engine in)
   tests/                 the plugin's test, run inside QGIS
 rustgis/                 the RustGIS Desktop & CLI plugin (rasterio + numpy backend)

@@ -113,7 +113,7 @@ Each row shows what will happen to one raster, and then what happened:
 | Raster | The file name and its folder |
 | Size and type | Pixels, bands, data type and pixel size. With **Resample pixel size** on, the new size in bold |
 | File size | On disk |
-| Output plan | The codec this raster will get, marked **lossy** for JPEG, WebP and error-bounded LERC (`max error > 0`), and the estimated output size. After **Sample Dry-Run**, the size is measured, not estimated |
+| Output plan | The codec this raster will get, marked **lossy** for JPEG, WebP and error-bounded LERC (`max error > 0`), and the output size. The size is measured on real tiles of the raster, shown as “measuring…” until then, with a ± range |
 | Status | Before a batch: **Ready**, or a problem such as **NoData edges**, **Out of bounds** (outside the clip polygons) or **Unreadable**. During a batch: **Waiting**; the stage and progress of the raster being written, for example "Building overviews"; or **Next batch** for rows added after it started. After it: **Checked, 61% smaller**, **Skipped**, **Kept original** or **Failed** |
 
 The buttons at the end of a row:
@@ -216,16 +216,19 @@ would land on another input in the batch gets `_2`.
 
 At the foot of the table panel, four tiles sum up the batch:
 - **Input**: the total size and the number of rasters;
-- **Estimated output**: the expected size, marked **Heuristic** (a rough estimate) or
-  **Measured** (after a dry-run), with the expected time once measured;
+- **Estimated output**: the expected size with its 95% range (for example “± 6%”), shown as
+  “measuring…” until the measurement is done;
 - **Saving**: how much smaller the output is expected to be;
 - **Disk Budget**: the free space on the output drive, and whether the batch fits.
 
-**Sample Dry-Run**, in the drop area under the table, encodes a 512 × 512 px window from the centre of each raster with the current
-settings, in memory, and scales the result to the whole raster, including overviews and any new pixel
-size. With more than 12 rasters, 12 spread over the list are measured, and the total is scaled from
-them. The table then shows measured sizes instead of estimates. Nothing is written to disk. A clip
-is not taken into account.
+The size is measured automatically once a raster has been inspected, and again when you change a
+setting. The measurement encodes real tiles spread over the whole raster (blank margins included)
+with the exact settings the writer will use, in memory, then measures the overview levels the same
+way and adds the file headers. It starts with 16 tiles and adds more, up to 64, until the 95% range
+is within ±5% or about 2.5 seconds have passed; a small raster is measured tile by tile and is exact.
+Pixel size and clip are applied before measuring; the black-border mask is not. **Re-measure**, in the
+drop area under the table, runs it again. Nothing is written to disk. After a batch, **Results** and
+the log show the estimate next to the real size of each raster.
 
 ### Run a batch
 

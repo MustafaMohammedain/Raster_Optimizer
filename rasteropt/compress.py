@@ -550,6 +550,7 @@ class RasterCompressor:
             zstd_level=zstd_level,
             jpeg_quality=jpeg_quality,
             max_z_error=max_z_error,
+            fourth_band=str(cfg.get("fourth_band") or "auto").lower(),
             predictor=predictor,
             tiled=tiled,
             blocksize=blocksize,
@@ -710,6 +711,9 @@ class RasterCompressor:
         src_ds = gdal.Open(src_path, gdal.GA_ReadOnly)
         if src_ds is None:
             raise CompressError("Could not open raster: {}".format(src_path))
+        src_ds, fourth_note, _retagged = verify.apply_fourth_band(src_ds, p.get("fourth_band"))
+        if fourth_note:
+            fb.push_info("  " + fourth_note)
 
         tmp_path = os.path.join(
             os.path.dirname(out_path),

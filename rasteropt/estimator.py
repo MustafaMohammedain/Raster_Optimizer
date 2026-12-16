@@ -1,0 +1,367 @@
+# -*- coding: utf-8 -*-
+"""Output size estimate by grid sampling.
+
+Instead of scaling one centre window, this encodes real-size tiles spread over
+the whole raster (NoData margins included) with exactly the settings the writer
+uses (``cog_options``), reads each tile's compressed bytes from GDAL's
+``BLOCK_SIZE_x_y`` TIFF metadata, then measures the overview levels the same
+way. The result carries a 95% confidence range.
+
+Runs inside the GDAL engine subprocess (``gdal`` is injected by ``rasteropt.worker``).
+"""
+import itertools
+import math
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from .cog_options import cog_predictor, effort_level, tile_encode_options
+
+gdal = None     # injected by rasteropt.worker
+
+GRID_STEPS = (4, 6, 8)          # 16, 36, 64 tiles
+TARGET_REL_CI = 0.05            # stop when the 95% range is within +/-5%
+OVR_SAMPLES = 12                # tiles measured per overview level
+TIME_BUDGET_S = 2.5            # stop adding samples after this (the range then widens)
+WORKERS = max(1, min(4, os.cpu_count() or 1))
+HEADER_BYTES = 4096
+TILE_ENTRY_BYTES = 16           # offset + byte count per tile (BigTIFF)
+
+
+_ids = itertools.count()
+
+
+class EstimateError(Exception):
+    pass
+
+
+def _tile_payload(ds):
+    """Compressed bytes of every tile of a small GTiff (image tiles + internal mask)."""
+    bands = [ds.GetRasterBand(i) for i in range(1, ds.RasterCount + 1)]
+    if (ds.GetMetadataItem('INTERLEAVE', 'IMAGE_STRUCTURE') or 'PIXEL') == 'PIXEL':
+        bands = bands[:1]          # one block holds every band
+    if ds.GetRasterBand(1).GetMaskFlags() == gdal.GMF_PER_DATASET:
+        bands.append(ds.GetRasterBand(1).GetMaskBand())
+    bx, by = bands[0].GetBlockSize()
+    nx, ny = int(math.ceil(ds.RasterXSize / float(bx))), int(math.ceil(ds.RasterYSize / float(by)))
+    total = 0
+    for b in bands:
+        for yy in range(ny):
+            for xx in range(nx):
+                total += int(b.GetMetadataItem('BLOCK_SIZE_%d_%d' % (xx, yy), 'TIFF') or 0)
+    return total
+
+
+def _describe(ds):
+    b1 = ds.GetRasterBand(1)
+    nb = ds.RasterCount
+    nbits_md = (b1.GetMetadata('IMAGE_STRUCTURE') or {}).get('NBITS')
+    return dict(
+        w=ds.RasterXSize, h=ds.RasterYSize, nb=nb,
+        dtype=gdal.GetDataTypeName(b1.DataType),
+        has_ct=b1.GetColorTable() is not None or b1.GetColorInterpretation() == gdal.GCI_PaletteIndex,
+        nbits=int(nbits_md) if nbits_md and str(nbits_md).isdigit() else None,
+        alpha_last=ds.GetRasterBand(nb).GetColorInterpretation() == gdal.GCI_AlphaBand,
+    )
+
+
+def _transformed(ds, cfg, notes):
+    """Apply pixel size and clip through an in-memory VRT, like the writer would."""
+    src = ds
+    if cfg.get('pixel_size_enabled'):
+        try:
+            ps = float(cfg.get('pixel_size'))
+        except (TypeError, ValueError):
+            ps = 0.0
+        if ps > 0:
+            from .cog_base import WARP_RESAMPLING_GDAL
+            m = str(cfg.get('pixel_resampling') or 'AUTO').upper()
+            alg = WARP_RESAMPLING_GDAL.get(m, 'bilinear')
+            src = gdal.Warp('', src, format='VRT', xRes=ps, yRes=ps, resampleAlg=alg)
+    if cfg.get('clip_enabled') and (cfg.get('clip_path') or '').strip():
+        kw = dict(format='VRT', cutlineDSName=cfg['clip_path'].strip(),
+                  cropToCutline=bool(cfg.get('clip_crop', True)),
+                  cutlineLayer=(cfg.get('clip_layer') or '').strip() or None,
+                  cutlineWhere=(cfg.get('clip_where') or '').strip() or None)
+        nd = str(cfg.get('clip_nodata') or '').strip()
+        if nd:
+            try:
+                kw['dstNodata'] = float(nd)
+            except ValueError:
+                pass
+        src = gdal.Warp('', src, **{k: v for k, v in kw.items() if v is not None})
+    if cfg.get('mask_black'):
+        notes.append('Black-border mask not simulated: the estimate treats the border as pixel data.')
+    return src
+
+
+def _positions(ntx, nty, n_side):
+    """Tile indices of a stratified n_side x n_side grid (cell centres) over the tile grid."""
+    out = []
+    for gy in range(n_side):
+        for gx in range(n_side):
+            tx = min(ntx - 1, int((gx + 0.5) / n_side * ntx))
+            ty = min(nty - 1, int((gy + 0.5) / n_side * nty))
+            out.append((tx, ty))
+    seen, uniq = set(), []
+    for p in out:
+        if p not in seen:
+            seen.add(p)
+            uniq.append(p)
+    return uniq
+
+
+def _encode(ds, opts, kw, win, scale, resample, tag):
+    """Encode one sample window (shrunk ``scale`` times) to a tiled GTiff in memory.
+
+    Returns (payload bytes, pixels of the encoded window).
+    """
+    xoff, yoff, xsize, ysize = win
+    mem = '/vsimem/ro_est_{}_{}_{}.tif'.format(os.getpid(), tag, next(_ids))
+    set_local = getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)
+    set_local('GDAL_TIFF_INTERNAL_MASK', 'YES')
+    try:
+        out_w = max(1, int(round(xsize / scale)))
+        out_h = max(1, int(round(ysize / scale)))
+        kwargs = dict(format='GTiff', srcWin=[xoff, yoff, xsize, ysize], creationOptions=opts, **kw)
+        if scale != 1.0:
+            kwargs.update(width=out_w, height=out_h, resampleAlg=resample)
+        out = gdal.Translate(mem, ds, **kwargs)
+        out.FlushCache()
+        payload = _tile_payload(out)
+        out = None
+    finally:
+        set_local('GDAL_TIFF_INTERNAL_MASK', None)
+        try:
+            gdal.Unlink(mem)
+        except Exception:
+            pass
+    return payload, out_w * out_h
+
+
+def _window(cx, cy, size, w, h):
+    """A size x size window centred on (cx, cy), moved inside the raster; cropped if larger."""
+    size_x, size_y = min(size, w), min(size, h)
+    x = int(round(cx - size_x / 2.0))
+    y = int(round(cy - size_y / 2.0))
+    x = max(0, min(x, w - size_x))
+    y = max(0, min(y, h - size_y))
+    return [x, y, size_x, size_y]
+
+
+def estimate_raster(path, cfg):
+    """Estimate the output size of one raster for the settings in ``cfg``."""
+    t0 = time.time()
+    mode = cfg.get('mode') or 'cog'
+    ds0 = gdal.Open(path, gdal.GA_ReadOnly)
+    if ds0 is None or ds0.RasterCount <= 0:
+        raise EstimateError('Cannot open raster')
+    notes = []
+    ds = _transformed(ds0, cfg, notes)
+    info = _describe(ds)
+    w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
+    from . import verify
+    from .common import route_codec
+
+    drv = gdal.GetDriverByName('GTiff')
+    drv_opts = (drv.GetMetadataItem('DMD_CREATIONOPTIONLIST') or '') if drv else ''
+    comp = str(cfg.get('compression') or 'DEFLATE').upper()
+    if cfg.get('auto_route'):
+        comp = route_codec(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'],
+                           alpha_last=info['alpha_last'] and not verify.alpha_looks_like_data(ds),
+                           zstd_ok='ZSTD' in drv_opts)
+    bs = int(cfg.get('blocksize') or 512)
+    jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
+    try:
+        mze = max(0.0, float(cfg.get('max_z_error') or 0))
+    except (TypeError, ValueError):
+        mze = 0.0
+    if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
+        raise EstimateError('Incompatible with JPEG ({}, {} band(s))'.format(dtype, nb))
+    if comp == 'WEBP' and (dtype != 'Byte' or info['has_ct'] or nb not in (3, 4)
+                           or (nb == 4 and not info['alpha_last'])):
+        raise EstimateError('Incompatible with WebP ({}, {} band(s))'.format(dtype, nb))
+
+    alpha = info['alpha_last'] and not verify.alpha_looks_like_data(ds)
+    if mode == 'cog':
+        level = effort_level(comp, str(cfg.get('effort') or 'balanced'))
+        pred = cog_predictor(comp, dtype, has_color_table=info['has_ct'], nbits=info['nbits'])
+        opts, kw = tile_encode_options(comp, level=level, predictor=pred, jpeg_quality=jq,
+                                       max_z_error=mze, blocksize=bs, band_count=nb, alpha_last=alpha)
+        overviews = bool(cfg.get('overviews', True))
+    else:
+        from .compress import build_creation_options
+        opts, kw, _n = build_creation_options(
+            compression=comp, zlevel=int(cfg.get('zlevel') or 6), zstd_level=int(cfg.get('zstd_level') or 9),
+            jpeg_quality=jq, predictor=str(cfg.get('predictor') or 'auto'), tiled=True, blocksize=bs,
+            multithread=False, dtype_name=dtype, band_count=nb, has_color_table=info['has_ct'],
+            has_alpha=alpha, nbits=info['nbits'], max_z_error=mze)
+        kw = {k: v for k, v in kw.items() if k in ('bandList', 'maskBand')}
+        opts = [o for o in opts if not o.startswith(('BIGTIFF=', 'SPARSE_OK=', 'NUM_THREADS='))]
+        overviews = bool(cfg.get('overviews', False))
+    resample = {'AUTO': 'average', 'AVERAGE': 'average', 'NEAREST': 'nearest', 'BILINEAR': 'bilinear',
+                'CUBIC': 'cubic'}.get(str(cfg.get('resampling') or 'AUTO').upper(), 'average')
+    if resample == 'average' and str(cfg.get('resampling') or 'AUTO').upper() == 'AUTO' and info['has_ct']:
+        resample = 'nearest'
+
+    # ── full resolution: grid of real tiles ────────────────────────────────
+    ntx, nty = int(math.ceil(w / float(bs))), int(math.ceil(h / float(bs)))
+    ntiles = ntx * nty
+    samples = {}                      # (tx, ty) -> (payload, pixels)
+
+    # Plain files: one handle per worker thread (GDAL datasets are not thread-safe).
+    # A transformed source is an in-memory VRT that cannot be reopened: run serially.
+    transformed = ds is not ds0
+    pool = ThreadPoolExecutor(max_workers=1 if transformed else WORKERS)
+    local = threading.local()
+
+    def handle():
+        if transformed:
+            return ds
+        if getattr(local, 'ds', None) is None:
+            local.ds = gdal.Open(path, gdal.GA_ReadOnly)
+        return local.ds
+
+    def measure(tx, ty):
+        win = [tx * bs, ty * bs, min(bs, w - tx * bs), min(bs, h - ty * bs)]
+        # each task opens its own handle: GDAL datasets are not thread-safe
+        return (tx, ty), _encode(handle(), opts, kw, win, 1, resample, 'a')
+
+    def measure_all(positions):
+        # One task per row of tiles: a source stored in strips (one row per
+        # block) is then read once per tile row instead of once per tile.
+        rows = {}
+        for p in positions:
+            if p not in samples:
+                rows.setdefault(p[1], []).append(p)
+        for result in pool.map(lambda row: [measure(*p) for p in sorted(row)], list(rows.values())):
+            for key, val in result:
+                samples[key] = val
+
+    if ntiles <= GRID_STEPS[-1] ** 2:
+        measure_all([(tx, ty) for ty in range(nty) for tx in range(ntx)])
+        exact = True
+    else:
+        exact = False
+        for i, side in enumerate(GRID_STEPS):
+            t_step = time.time()
+            before = len(samples)
+            measure_all(_positions(ntx, nty, side))
+            if _rel_ci(samples, w, h, ntiles) <= TARGET_REL_CI:
+                break
+            # skip the next, larger grid if it would not fit in the time budget
+            per_tile = (time.time() - t_step) / max(1, len(samples) - before)
+            if i + 1 < len(GRID_STEPS):
+                nxt = GRID_STEPS[i + 1] ** 2 - len(samples) * 0.3
+                if time.time() - t0 + per_tile * nxt > TIME_BUDGET_S:
+                    break
+    pay = sum(v[0] for v in samples.values())
+    pxs = sum(v[1] for v in samples.values())
+    full = pay / float(max(1, pxs)) * w * h
+    var_half = 0.0 if exact else _rel_ci(samples, w, h, ntiles) * full
+
+    # ── overview levels ───────────────────────────────────────────────────
+    # For a spread of sites, the same area is encoded at full resolution and
+    # shrunk 2x / 4x. The byte ratio between the two is applied to the full-
+    # resolution estimate, so blank margins and busy areas weigh the same in
+    # both and cancel out. Levels beyond 4x keep the 4x bytes-per-pixel rate.
+    ovr_bytes, ovr_tiles = 0.0, 0
+    if overviews:
+        factors, f = [], 2
+        while max(w, h) / float(f) > bs / 2.0 and f <= 4096:
+            factors.append(f)
+            f *= 2
+        ordered = sorted(samples.keys(), key=lambda t: (t[1], t[0]))
+        ratio = {}
+        for f, n_sites in ((2, OVR_SAMPLES), (4, OVR_SAMPLES * 2 // 3)):
+            if f not in factors or not ordered:
+                continue
+            step = max(1, len(ordered) // n_sites)
+            sites = ordered[step // 2::step][:n_sites]
+            def site(t, f=f):
+                win = _window((t[0] + 0.5) * bs, (t[1] + 0.5) * bs, bs * f, w, h)
+                return (_encode(handle(), opts, kw, win, 1, resample, 'f%d' % f)[0],
+                        _encode(handle(), opts, kw, win, f, resample, 's%d' % f)[0])
+            if time.time() - t0 > TIME_BUDGET_S * 2:
+                sites = sites[:max(2, len(sites) // 3)]
+            by_row = {}
+            for t in sites:
+                by_row.setdefault(t[1], []).append(t)
+            pairs = [x for grp in pool.map(lambda row: [site(t) for t in row], list(by_row.values())) for x in grp]
+            p_full = sum(a for a, _b in pairs)
+            p_small = sum(b for _a, b in pairs)
+            if p_full > 0:
+                ratio[f] = p_small / float(p_full)
+        for f in factors:
+            if f in ratio:
+                bytes_f = full * ratio[f]
+            elif 4 in ratio and f > 4:
+                bytes_f = full * ratio[4] / (f / 4.0) ** 2
+            elif ratio:
+                bytes_f = full * min(ratio.values()) / (f / 2.0) ** 2
+            else:
+                bytes_f = full / (f * f)
+            ovr_bytes += bytes_f
+            lw, lh = int(math.ceil(w / float(f))), int(math.ceil(h / float(f)))
+            ovr_tiles += int(math.ceil(lw / float(bs))) * int(math.ceil(lh / float(bs)))
+
+    ifds_tiles = ntiles + ovr_tiles
+    masks = 1 if kw.get('maskBand') else 0
+    overhead = HEADER_BYTES + TILE_ENTRY_BYTES * ifds_tiles * (1 + masks) * 1.0
+    est = full + ovr_bytes + overhead
+    half = var_half * (1 + (ovr_bytes / full if full else 0))
+    return dict(
+        path=path, file=os.path.basename(path), codec=comp, est_bytes=int(round(est)),
+        low_bytes=int(round(max(0, est - half))), high_bytes=int(round(est + half)),
+        rel_range=round(half / est, 4) if est else 0.0, samples=len(samples), tiles=ntiles,
+        exact=exact, full_bytes=int(round(full)), overview_bytes=int(round(ovr_bytes)),
+        seconds=round(time.time() - t0, 2), notes=notes)
+
+
+def _rel_ci(samples, w, h, ntiles):
+    """Half-width of the 95% range of the full-resolution total, as a fraction of it.
+
+    The tiles form a spread (stratified) sample, so the variance comes from the
+    differences between neighbouring tiles in a snake order over the raster
+    rather than from the spread of all tiles, which would overstate the range
+    on rasters with large blank margins.
+    """
+    items = sorted(samples.items(), key=lambda kv: (kv[0][1], kv[0][0] if kv[0][1] % 2 == 0 else -kv[0][0]))
+    vals = [p / float(max(1, n)) for _k, (p, n) in items]
+    k = len(vals)
+    if k < 3:
+        return 1.0
+    mean = sum(vals) / k
+    if mean <= 0:
+        return 0.0
+    msd = sum((vals[i] - vals[i - 1]) ** 2 for i in range(1, k)) / (2.0 * (k - 1))
+    fpc = max(0.0, 1.0 - k / float(max(ntiles, k)))
+    return 1.96 * math.sqrt(msd * fpc / k) / mean
+
+
+def estimate_output(cfg):
+    """Estimate every raster of a job. ``cfg`` is the same dict the batch gets."""
+    from .common import gather_inputs
+    t0 = time.time()
+    mode = cfg.get('mode') or 'cog'
+    sfx = cfg.get('output_suffix')
+    if sfx is None:
+        sfx = '_COG' if mode == 'cog' else '_compressed'
+    filt = cfg.get('folder_filter') or '*.tif;*.tiff;*.img;*.asc;*.jp2;*.vrt'
+    paths = gather_inputs([p for p in (cfg.get('input_files') or []) if p and os.path.isfile(p)],
+                          cfg.get('input_folders') or [], filt, bool(cfg.get('recursive')),
+                          exclude_suffix=sfx)
+    if not paths:
+        raise EstimateError('Add at least one raster file or folder to estimate the output size.')
+    rows, total = [], 0
+    for p in paths:
+        try:
+            r = estimate_raster(p, cfg)
+            total += r['est_bytes']
+            r['status'] = 'ok'
+        except Exception as exc:
+            r = dict(path=p, file=os.path.basename(p), status='err', error=str(exc))
+        rows.append(r)
+    return dict(ok=True, count=len(rows), total_est_bytes=total, files=rows,
+                seconds=round(time.time() - t0, 2))

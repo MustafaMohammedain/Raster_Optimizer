@@ -922,6 +922,12 @@ def check_clip_bounds(paths, clip_path, clip_layer='', clip_where=''):
     return dict(ok=True, clip_layer=lyr_name, feature_count=feat_count, summary=summary, results=results)
 
 
+def estimate_output(cfg):
+    """Grid-sampling size estimate with a range (see ``rasteropt.estimator``)."""
+    from . import estimator
+    return estimator.estimate_output(cfg)
+
+
 def dry_run_estimate(cfg):
     """Fast pre-batch sample dry-run encoding a 512x512 center window per raster in /vsimem/."""
     import time

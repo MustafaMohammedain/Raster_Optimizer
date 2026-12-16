@@ -125,6 +125,30 @@ def _numpy():
         return None
 
 
+def _half_size(mem, co, kw, mask4, tmp, cid):
+    """Bytes of the sample window shrunk 2x and encoded with the same options (0 if it fails)."""
+    try:
+        w, h = mem.RasterXSize // 2, mem.RasterYSize // 2
+        if min(w, h) < 16:
+            return 0
+        small = gdal.Translate("", mem, format="MEM", width=w, height=h, resampleAlg="average")
+        out = os.path.join(tmp, "{}_half.tif".format(cid))
+        if mask4:
+            gdal.SetConfigOption("GDAL_TIFF_INTERNAL_MASK", "YES")
+        try:
+            o = gdal.Translate(out, small, **kw)
+            o.FlushCache()
+            o = None
+        finally:
+            if mask4:
+                gdal.SetConfigOption("GDAL_TIFF_INTERNAL_MASK", None)
+        n = file_size_bytes(out)
+        os.remove(out)
+        return n
+    except Exception:
+        return 0
+
+
 def _error_metrics(np, ref_ds, test_path, bands, dtype):
     """RMSE / max abs error / PSNR of ``test_path`` vs ``ref_ds`` (numpy)."""
     t = gdal.Open(test_path)
@@ -218,6 +242,7 @@ def run_trial(cfg, fb):
                        compression=c["compression"], opts=c["opts"], apply=c["apply"], note=c["note"])
             try:
                 size_b, t_write, t_read, errs = 0, 0.0, 0.0, []
+                first_b, half_b = 0, 0
                 for wi, mem in enumerate(mems):
                     out = os.path.join(tmp, "{}_{}.tif".format(c["id"], wi))
                     co = list(c["opts"]) + ["TILED=YES", "BLOCKXSIZE=512", "BLOCKYSIZE=512",
@@ -237,6 +262,9 @@ def run_trial(cfg, fb):
                             gdal.SetConfigOption("GDAL_TIFF_INTERNAL_MASK", None)
                     t_write += time.perf_counter() - t0
                     size_b += file_size_bytes(out)
+                    if wi == 0:
+                        first_b = file_size_bytes(out)
+                        half_b = _half_size(mem, co, kw, mask4, tmp, c["id"])
                     t0 = time.perf_counter()
                     r = gdal.Open(out)
                     for bi in range(1, r.RasterCount + 1):
@@ -254,9 +282,15 @@ def run_trial(cfg, fb):
                     fb.set_progress(int(100 * (wi + 1) / len(mems)))
                 ratio = size_b / float(raw_sample) if raw_sample else 1.0
                 raw_mb = raw_sample / 1048576.0
+                # COG output also holds the overview pyramid: the same window shrunk 2x gives the
+                # size of the first level relative to full resolution; each further level has a
+                # quarter of the pixels, so the whole pyramid is about 4/3 of the first level.
+                pyramid = (half_b / float(first_b)) * (4.0 / 3.0) if first_b and half_b else 1.0 / 3.0
+                est_flat = int(ratio * full_raw)
                 row.update(bytes=size_b, raw_sample=raw_sample, ratio=ratio,
                            factor=(raw_sample / float(size_b)) if size_b else None,
-                           est_bytes=int(ratio * full_raw), write_s=t_write, read_s=t_read,
+                           est_bytes=int(est_flat * (1.0 + pyramid)), est_bytes_flat=est_flat,
+                           pyramid_pct=round(pyramid * 100, 1), write_s=t_write, read_s=t_read,
                            mbps=raw_mb / max(t_write, 1e-6),
                            write_mbs=raw_mb / max(t_write, 1e-6), read_mbs=raw_mb / max(t_read, 1e-6),
                            lossy=c["family"] == "lossy", ok=True)
@@ -281,7 +315,7 @@ def run_trial(cfg, fb):
         shutil.rmtree(tmp, ignore_errors=True)
     fb.push_info("")
     fb.push_info("  Estimated full sizes assume the sample is representative of the raster.")
-    fb.push_info("  COG output adds ~25-33% for the overview pyramid.")
+    fb.push_info("  They include the overview pyramid of a COG (measured per codec on the first sample window).")
     return len(cands)
 
 

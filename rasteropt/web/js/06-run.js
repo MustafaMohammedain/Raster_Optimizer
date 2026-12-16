@@ -126,6 +126,8 @@ async function startBatch(overrideFiles = null) {
   const folders = overrideFiles ? [] : S.files.filter(x => x.isdir).map(x => x.path);
   const cfg = effectiveCfg({ input_files: files, input_folders: folders });
   S.lastJobCfg = { ...cfg };
+  S.runEst = {};                 // estimates this batch starts with, to compare with the real sizes
+  for (const [k, v] of Object.entries(S.dryByFile)) if (!S.dryStale && v.status === 'ok') S.runEst[k] = v.est_bytes;
   // files already queued when a batch starts are not "new files" for the queue
   // button, also when this batch runs only some of them (retry / auto-run)
   S.runSet = new Set([...files, ...S.files.filter(x => !x.isdir).map(x => x.path)].map(fkey));
@@ -135,6 +137,30 @@ async function startBatch(overrideFiles = null) {
     await api('/api/run', { cfg, form: S.form });
     pollOnce();
   } catch (e) { toast(e.message, 'err'); }
+}
+
+// What the size estimate said before the batch, next to the real size: "est. 120 MB (+3.1%)".
+function estVsActual(r) {
+  const est = r.input && S.runEst ? S.runEst[fkey(r.input)] : null;
+  if (!est || !r.final_bytes) return '';
+  const d = (est / r.final_bytes - 1) * 100;
+  return `<span class="sub mono" title="Size estimated before the run, and how far it was from the real size">est. ${fmtBytes(est)} (${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%)</span>`;
+}
+
+// Once a batch has ended, the log gets one line per raster: estimate against actual size.
+let _estLogKey = '';
+function logEstimateVsActual(j) {
+  if (jobActive() || !S.runEst) return;
+  const rows = (j.results || []).filter(r => r.status === 'OK' && r.input && S.runEst[fkey(r.input)] && r.final_bytes);
+  const key = [j.started, rows.length, j.state].join('|');
+  if (!rows.length || key === _estLogKey) return;
+  _estLogKey = key;
+  const lines = rows.map(r => {
+    const est = S.runEst[fkey(r.input)], d = (est / r.final_bytes - 1) * 100;
+    return `  ${r.name || r.stem}: estimated ${fmtBytes(est)}, actual ${fmtBytes(r.final_bytes)} (${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(1)}%)`;
+  });
+  const el = $('#log');
+  el.textContent += (el.textContent.endsWith('\n') || !el.textContent ? '' : '\n') + 'Size estimate vs actual:\n' + lines.join('\n') + '\n';
 }
 
 // ── Batch Audit Report Export (Self-Contained HTML) ──────────────────────────
@@ -376,6 +402,7 @@ function renderJob() {
     }
   }
 
+  logEstimateVsActual(j);
   const res = j.results || [];
   $('#rCount').textContent = res.length ? String(res.length) : '';
   const okRows = res.filter(r => r.status === 'OK');
@@ -426,7 +453,7 @@ function renderJob() {
         <td><div class="nm">${esc(r.name || r.stem)}</div>${sub}</td>
         <td>${st}</td>
         <td class="r mono">${fmtBytes(r.original_bytes)}</td>
-        <td class="r mono">${ok ? fmtBytes(r.final_bytes) : '—'}</td>
+        <td class="r mono">${ok ? fmtBytes(r.final_bytes) : '—'}${ok ? estVsActual(r) : ''}</td>
         <td class="r">${redCell}</td>
         <td class="r mono">${fmtTime(r.elapsed)}</td>
         <td><div class="acts">

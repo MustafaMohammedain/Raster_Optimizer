@@ -76,9 +76,9 @@ const PARAM_HELP = {
     tip: 'Default: Sound & notification combined.'
   },
   dryrun: {
-    title: 'Disk Budget & Sample Dry-Run',
-    body: 'Encodes a 512×512 center window of up to 12 queued rasters in memory with your codec settings, then extrapolates the total output size, batch time, and drive headroom (clip / resample / mask are not run in the sample).',
-    tip: 'Run before large multi-GB batches to guarantee your target drive has plenty of free space.'
+    title: 'Output size and Disk Budget',
+    body: 'After a raster is inspected, the app encodes real tiles spread over the whole raster (including blank margins) with your exact settings, measures the overview levels the same way, and shows the output size with a 95% range. Pixel size and clip are applied before measuring; the black-border mask is not. It re-measures when you change a setting; Re-measure runs it again.',
+    tip: 'The size and the disk check appear once the measurement is done. After a batch, Results shows the estimate next to the real size.'
   },
   compression: {
     title: 'Compression Codec',
@@ -104,6 +104,11 @@ const PARAM_HELP = {
     title: 'Lossy Quality (40–100)',
     body: 'Visual fidelity vs. file size for JPEG and WebP imagery. JPEG stores RGB as YCbCr; an alpha band becomes an internal on/off transparency mask (partial transparency is not kept). A 4th band that is not alpha (e.g. NIR) stays a band.',
     tip: 'Recommended: 80–85 for orthophotos.'
+  },
+  fourth_band: {
+    title: '4th band of a 4-band 8-bit raster',
+    body: 'Auto follows the file: a band marked alpha is transparency unless its values are not strictly 0 / 255 (then the raster stays lossless), and an unmarked 4th band (NIR) is data. Data keeps band 4 as an ordinary band, lossless, even if it is marked alpha. Transparency treats band 4 as alpha even if it is not marked; JPEG then stores it as an on/off mask and partial transparency is not kept.',
+    tip: 'Leave on Auto unless a drone or satellite product marks its bands wrongly.'
   },
   max_z_error: {
     title: 'LERC Max Error (MAX_Z_ERROR)',
@@ -221,6 +226,7 @@ const DEFAULT_FORM = {
   zstd_level: 6,
   jpeg_quality: 80,
   max_z_error: 0,
+  fourth_band: 'auto',
   predictor: 'auto',
   tiled: true,
   blocksize: 512,

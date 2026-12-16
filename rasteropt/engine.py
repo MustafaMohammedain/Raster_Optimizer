@@ -14,7 +14,10 @@ import tempfile
 import urllib.request
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
-WHEELS_API = "https://api.github.com/repos/cgohlke/geospatial-wheels/releases/latest"
+# The tested wheel release. Pinned so a new upstream release can never change what
+# "Install GDAL" does; bump it after testing (see docs/roadmap.md).
+PINNED_WHEELS_RELEASE = "v2026.11.14"
+WHEELS_API = "https://api.github.com/repos/cgohlke/geospatial-wheels/releases/tags/" + PINNED_WHEELS_RELEASE
 OSGEO4W_URL = "https://download.osgeo.org/osgeo4w/v2/osgeo4w-setup.exe"
 QGIS_URL = "https://qgis.org/download/"
 
@@ -403,6 +406,34 @@ def find_gdal_wheel_url(tag, plat):
         if name.startswith("gdal-") and name.endswith(suffix):
             return asset["browser_download_url"], data.get("tag_name", "")
     return None, data.get("tag_name", "")
+
+
+def wheel_gdal_version(name):
+    """GDAL version from a wheel file name or URL ('gdal-3.13.3-cp312-...whl' -> '3.13.3')."""
+    base = str(name).replace("\\", "/").rsplit("/", 1)[-1]
+    parts = base.split("-")
+    if len(parts) >= 5 and parts[0].lower() == "gdal" and base.lower().endswith(".whl"):
+        return parts[1]
+    return None
+
+
+def ensure_pip(python, env=None):
+    """Try to bootstrap pip with the standard-library ``ensurepip``.
+
+    Returns ``(ok, output)``. Distro Pythons that strip ensurepip simply fail here.
+    """
+    try:
+        proc = subprocess.run(
+            [python, "-m", "ensurepip", "--upgrade"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env=env,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        return proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
+    except Exception as exc:
+        return False, str(exc)
 
 
 def find_best_engine(saved=None):
