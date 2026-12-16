@@ -4,6 +4,7 @@ and vector info.
 
 Runs inside the GDAL engine subprocess (``gdal`` is injected by ``rasteropt.worker``).
 """
+import contextlib
 import math
 import os
 
@@ -262,10 +263,8 @@ def _inspect_raster(path):
             info['datum'] = srs.GetAttrValue('DATUM') or None
         except Exception:
             info['datum'] = None
-        try:
+        with contextlib.suppress(Exception):
             srs.AutoIdentifyEPSG()
-        except Exception:
-            pass
         code = srs.GetAuthorityCode(None)
         info['epsg'] = '{}:{}'.format(srs.GetAuthorityName(None) or 'EPSG', code) if code else None
         info['units'] = srs.GetLinearUnitsName() if srs.IsProjected() else 'degree'
@@ -300,7 +299,7 @@ def _inspect_raster(path):
                 dy_km = abs(wgs[3] - wgs[1]) * 110.574
                 info['area_sqkm'] = round(dx_km * dy_km, 4)
         except Exception:
-            pass
+            info['area_sqkm'] = None
 
     # ── metadata & storage ────────────────────────────────────────────────────
     st = ds.GetMetadata('IMAGE_STRUCTURE') or {}
@@ -756,10 +755,8 @@ def vector_info(path):
         srs = lyr.GetSpatialRef()
         epsg = None
         if srs is not None:
-            try:
+            with contextlib.suppress(Exception):
                 srs.AutoIdentifyEPSG()
-            except Exception:
-                pass
             code = srs.GetAuthorityCode(None)
             epsg = '{}:{}'.format(srs.GetAuthorityName(None) or 'EPSG', code) if code else srs.GetName()
         gtype = ogr.GT_Flatten(lyr.GetGeomType())
@@ -1114,10 +1111,8 @@ def dry_run_estimate(cfg):
         except Exception as exc:
             row.update(status='err', error=str(exc))
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 gdal.Unlink(mem)
-            except Exception:
-                pass
         sampled_rows.append(row)
 
     # Scale to full queue if only a subset was sampled

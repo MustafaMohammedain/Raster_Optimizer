@@ -23,6 +23,7 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **Optimize (COG):** new pixel size and resampling method, and clip to polygons. Any polygon layer works: memory, database and web layers, and "selected features only", go through a temporary GeoPackage. There is a SQL filter, an outside mode, NoData, crop and all-touched.
 - **Both tools:** new 4th-band choice and sparse tiles, under Advanced. A codec this QGIS's GDAL can't write is marked in the menu and refused with the reason. It keeps its place, so saved models and scripts still pass the same index.
 - **Build fix:** the plugin zip now also ships `cog_options.py`, which `cog.py` imports, plus `inspector.py` and `bench.py`.
+- **Clean Bandit scan:** the four `try/except/pass` blocks in the engine's inspector, and the dict literal that Bandit read as a hard-coded password, are rewritten, so the security check on plugins.qgis.org reports no issues. Behaviour is unchanged.
 
 ### RustGIS plugin
 - **Sparse tiles and the resampling method** for a new pixel size: `sparse_tiles` and `pixel_resampling`, in all Optimize and Compress tools and active-layer commands.

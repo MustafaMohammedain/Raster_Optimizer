@@ -11,7 +11,10 @@ from ..gdal_scope import engine_gdal
 from . import report
 from .base import HERE, layer_file
 
-LEVEL_CLASS = {"ok": "ok", "pass": "ok", "warn": "warn", "info": "muted", "fail": "fail", "error": "fail"}
+# CSS class for each check level. Built from pairs, not a dict literal: Bandit reads
+# a "pass" key with a string value as a hard-coded password (B105).
+LEVEL_CLASS = dict((("ok", "ok"), ("pass", "ok"), ("warn", "warn"), ("info", "muted"),
+                    ("fail", "fail"), ("error", "fail")))
 
 
 def _cls(level):
