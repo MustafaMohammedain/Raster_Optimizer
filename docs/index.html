@@ -1,0 +1,1181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Raster Optimizer v1.0.6 — Make rasters fast, compact, and cloud-ready: create Cloud Optimized GeoTIFFs (COGs) and compress GeoTIFFs across Desktop, CLI, QGIS, and RustGIS." />
+  <title>Raster Optimizer v1.0.6 — Cloud Optimized GeoTIFF &amp; Raster Compression</title>
+  <style>
+    :root {
+      --canvas: #e6ebee;
+      --panel: rgba(255, 255, 255, 0.88);
+      --panel-edge: rgba(255, 255, 255, 0.78);
+      --surface: #ffffff;
+      --surface-2: #f3f5f7;
+      --raised: #e9edf0;
+      --sel: #e6ecf0;
+      --border: #dde3e7;
+      --rule: #e8ecef;
+      --text: #0e1b24;
+      --text-2: #344550;
+      --muted: #56636c;
+      --brand: #e0242d;
+      --brand-h: #bb1c24;
+      --mark: #e0242d;
+      --mod-red: #fa1228;
+      --mod-silver: #7d8a98;
+      --ok: #1d7543;
+      --ok-soft: #e4f1e8;
+      --warn: #8a5300;
+      --warn-soft: #f8eedc;
+      --err: #b42318;
+      --err-soft: #fbe7e5;
+      --c1: #2563eb;
+      --c2: #0d9488;
+      --c3: #d97706;
+      --c4: #6366f1;
+      --shadow: 0 1px 2px rgba(14, 27, 36, 0.06), 0 10px 30px rgba(14, 27, 36, 0.10);
+      --seg-shadow: 0 1px 2px rgba(14, 27, 36, 0.14), 0 1px 1px rgba(14, 27, 36, 0.04);
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+      color-scheme: light;
+    }
+    :root[data-theme="dark"] {
+      --canvas: #0a1318;
+      --panel: rgba(15, 24, 30, 0.86);
+      --panel-edge: rgba(255, 255, 255, 0.08);
+      --surface: #16212a;
+      --surface-2: #1a2730;
+      --raised: #22313b;
+      --sel: rgba(255, 255, 255, 0.10);
+      --border: rgba(255, 255, 255, 0.11);
+      --rule: rgba(255, 255, 255, 0.08);
+      --text: #edf2f5;
+      --text-2: #c6d0d6;
+      --muted: #9aaab3;
+      --mark: #ff6b74;
+      --mod-silver: #b6c0cb;
+      --ok: #63cf94;
+      --ok-soft: #183229;
+      --warn: #f0b657;
+      --warn-soft: #302a1c;
+      --err: #ff8f85;
+      --err-soft: #35211f;
+      --c1: #60a5fa;
+      --c2: #2dd4bf;
+      --c3: #fbbf24;
+      --c4: #818cf8;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 36px rgba(0, 0, 0, 0.40);
+      --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+      color-scheme: dark;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font: 400 14px/1.5 var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    svg text { user-select: none; }
+    .wrap { max-width: 1220px; margin: 0 auto; padding: 12px; display: flex; flex-direction: column; gap: 18px; }
+    .panel {
+      background: var(--panel);
+      -webkit-backdrop-filter: blur(22px) saturate(1.35);
+      backdrop-filter: blur(22px) saturate(1.35);
+      border: 1px solid var(--panel-edge);
+      box-shadow: var(--shadow);
+      border-radius: 20px;
+    }
+    .topbar {
+      position: sticky; top: 10px; z-index: 40;
+      max-width: 1220px; margin: 12px auto 0; padding: 0 12px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .brand, .tb-right {
+      display: inline-flex; align-items: center; gap: 10px;
+      height: 48px; padding: 0 14px; border-radius: 999px;
+      background: var(--panel);
+      -webkit-backdrop-filter: blur(22px) saturate(1.35);
+      backdrop-filter: blur(22px) saturate(1.35);
+      border: 1px solid var(--panel-edge);
+      box-shadow: var(--shadow);
+      text-decoration: none;
+    }
+    .brand { font-size: 15px; font-weight: 650; }
+    .ver-pill {
+      font: 600 12px/1 var(--mono);
+      padding: 4px 8px; border-radius: 999px;
+      background: color-mix(in srgb, var(--mod-red) 14%, transparent);
+      color: var(--mark);
+    }
+    .pill-track {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 4px; border-radius: 999px;
+      background: color-mix(in srgb, var(--raised) 92%, transparent);
+      border: 1px solid var(--border);
+      overflow-x: auto; max-width: 100%; white-space: nowrap;
+    }
+    .pill-track::-webkit-scrollbar { display: none; }
+    .nav-link {
+      position: relative; text-decoration: none;
+      padding: 7px 14px; border-radius: 999px;
+      font-size: 13px; font-weight: 500; color: var(--text-2);
+      border: 0; background: transparent;
+      display: inline-flex; align-items: center; gap: 7px;
+      transition: background 0.14s, color 0.14s;
+    }
+    .nav-link:hover { color: var(--text); background: var(--sel); }
+    .nav-link.on {
+      background: var(--surface); color: var(--text); font-weight: 650;
+      box-shadow: var(--seg-shadow);
+    }
+    .nav-link.on::after {
+      content: ""; position: absolute; left: 26%; right: 26%; bottom: 3px;
+      height: 3px; border-radius: 3px; background: var(--mark);
+    }
+    .tb-right { padding: 5px 6px 5px 12px; gap: 6px; }
+    .eng-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 11px; border-radius: 999px; background: var(--surface-2);
+      font-size: 12px; font-weight: 600;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); }
+    .dot.pulse { background: var(--mod-red); animation: roPulse 1.1s infinite; }
+    @keyframes roPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      height: 36px; padding: 0 14px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      font-size: 13px; font-weight: 550; text-decoration: none;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .btn:hover { border-color: var(--muted); }
+    .btn.primary { background: var(--brand); border-color: var(--brand); color: #ffffff; font-weight: 650; }
+    .btn.primary:hover { background: var(--brand-h); border-color: var(--brand-h); }
+    .btn.round { border-radius: 999px; height: 36px; }
+    .btn.icon { width: 36px; padding: 0; border-radius: 999px; }
+
+    .hero {
+      padding: 26px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px;
+    }
+    .hero h1 { margin: 8px 0 10px; font-size: clamp(22px, 3vw, 32px); line-height: 1.15; letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--text-2); max-width: 680px; }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .chip {
+      font-size: 12px; font-weight: 550; padding: 5px 11px; border-radius: 999px;
+      background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .code-chip {
+      font-family: var(--mono); font-size: 12px; padding: 2px 6px; border-radius: 6px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+
+    .sec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 0 4px; }
+    .sec-head h2 { margin: 0; font-size: 18px; font-weight: 650; }
+    .sec-head p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+
+    .ds-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .ds-card {
+      position: relative; text-align: left; padding: 12px; border-radius: 16px;
+      display: flex; align-items: center; gap: 11px;
+      background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow);
+      opacity: 0.85; transition: opacity 0.15s, border-color 0.15s;
+    }
+    .ds-card:hover { opacity: 1; }
+    .ds-card.on { opacity: 1; border-color: var(--mark); }
+    .ds-card.on::after {
+      content: ""; position: absolute; left: 18%; right: 18%; bottom: 0;
+      height: 3px; border-radius: 3px 3px 0 0; background: var(--mark);
+    }
+    .ds-ic {
+      width: 40px; height: 40px; border-radius: 11px; flex: none;
+      background: var(--surface-2); border: 1px solid var(--rule);
+      display: flex; align-items: center; justify-content: center;
+    }
+
+    .runprog { padding: 12px 16px; border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .bar-wrap { height: 6px; background: var(--raised); overflow: hidden; }
+    .bar-fill { height: 100%; width: 0%; background: var(--brand); }
+    .stage-svg-wrap { padding: 12px; background: var(--surface-2); overflow-x: auto; }
+    .scrubber { padding: 10px 16px; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; align-items: start; }
+    .col-7 { grid-column: span 7; }
+    .col-5 { grid-column: span 5; }
+    .tile-grid-8 { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+    .tile-grid-10 { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+    .tile-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .tile-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tile-cell { height: 15px; border-radius: 4px; border: 1px solid var(--rule); transition: background-color 0.14s; }
+
+    .console-box {
+      background: var(--surface-2); border: 1px solid var(--rule); border-radius: 14px;
+      padding: 12px; font: 400 12px/1.6 var(--mono); max-height: 250px; overflow: auto;
+    }
+    .fault-bar {
+      padding: 10px 14px; border-radius: 16px;
+      background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px;
+    }
+    table.parity { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.parity th { text-align: left; color: var(--muted); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--border); }
+    table.parity td { padding: 8px; border-bottom: 1px solid var(--rule); }
+    .chk-ok {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; border-radius: 999px; font-weight: 700;
+      background: var(--ok-soft); color: var(--ok);
+    }
+    .chk-no {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; border-radius: 999px;
+      background: var(--surface-2); color: var(--muted);
+    }
+    footer { text-align: center; padding: 14px 8px 26px; font-size: 12px; color: var(--muted); }
+
+    @media (max-width: 960px) {
+      .ds-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .col-7, .col-5 { grid-column: span 12; }
+    }
+    @media (max-width: 560px) {
+      .ds-grid { grid-template-columns: 1fr; }
+      .tile-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <!-- Floating 3-Pill Raster Optimizer Topbar -->
+  <header class="topbar">
+    <a href="#top" class="brand">
+      <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
+        <path d="M8 21 V11 Q8 8 11 8 H21" fill="none" stroke="var(--mod-silver)" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M56 8 L47.5 16.5 M47.5 9.5 V16.5 H54.5 M8 56 L16.5 47.5 M16.5 54.5 V47.5 H9.5" fill="none" stroke="var(--mod-red)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <g fill="none" stroke="var(--mod-silver)" stroke-width="4.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15.5 30 L30.5 37.5 L45.5 30"/>
+          <path d="M18.5 39 L30.5 45 L42.5 39"/>
+        </g>
+        <g fill="var(--mod-red)" stroke="var(--mod-red)" stroke-width="0.7" stroke-linejoin="round">
+          <polygon points="30.5,14.35 36.7,17.45 30.5,20.55 24.3,17.45"/>
+          <polygon points="39.6,18.9 45.8,22 39.6,25.1 33.4,22"/>
+          <polygon points="21.4,18.9 27.6,22 21.4,25.1 15.2,22"/>
+          <polygon points="30.5,23.45 36.7,26.55 30.5,29.65 24.3,26.55"/>
+        </g>
+        <g fill="none" stroke="var(--mod-red)" stroke-width="3.9" stroke-linecap="round">
+          <path d="M41.5 56 A15.5 15.5 0 0 1 56 41.5"/>
+          <path d="M48.9 56 A8.2 8.2 0 0 1 56 48.9"/>
+        </g>
+      </svg>
+      <span>Raster Optimizer</span>
+      <span class="ver-pill">v1.0.6</span>
+    </a>
+
+    <nav class="pill-track" aria-label="Sections">
+      <a href="#simulator" class="nav-link on">Live Simulator</a>
+      <a href="#benchmarks" class="nav-link">Benchmarks</a>
+      <a href="#platforms" class="nav-link">Platforms</a>
+      <a href="#install" class="nav-link">Install</a>
+    </nav>
+
+    <div class="tb-right">
+      <div class="eng-pill">
+        <span id="eng-dot" class="dot"></span>
+        <span id="eng-label">GDAL · Ready</span>
+      </div>
+      <button id="theme-btn" class="btn icon" title="Toggle Light / Dark Theme" aria-label="Toggle Light / Dark Theme">◐</button>
+      <a href="https://github.com/MustafaMohammedain/Raster_Optimizer" target="_blank" rel="noopener" class="btn primary round">GitHub &rarr;</a>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <!-- Hero -->
+    <section class="panel hero">
+      <div style="flex:1; min-width:260px;">
+        <div class="chip" style="display:inline-flex; align-items:center; gap:8px;">
+          <span style="width:8px;height:8px;border-radius:50%;background:var(--mod-red);"></span>
+          <span>GNU GPLv3 Open-Source GIS · Desktop, CLI, QGIS 3.34–4.x &amp; RustGIS</span>
+        </div>
+        <h1>Make heavy rasters fast, compact, and cloud-ready.</h1>
+        <p>
+          Convert orthomosaics, LiDAR DEMs, and thematic maps into streaming Cloud Optimized GeoTIFFs (COGs) and compact GeoTIFFs—saving up to <strong>96.5%</strong> storage while keeping source files strictly read-only.
+        </p>
+        <div class="chip-row">
+          <span class="chip">DEFLATE · ZSTD · LZW · JPEG · WebP · LERC</span>
+          <span class="chip">Grid-Sampled Size Estimates (±4%)</span>
+          <span class="chip">Auto-Route + 4th-Band NIR Guard</span>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:10px; flex:none;">
+        <a href="#simulator" class="btn primary">Launch Live Simulator &darr;</a>
+        <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases" target="_blank" rel="noopener" class="btn">Download v1.0.6 Releases</a>
+      </div>
+    </section>
+
+    <!-- Interactive Execution Simulator -->
+    <section id="simulator" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="sec-head">
+        <div>
+          <h2>Interactive Execution Simulator</h2>
+          <p>Select a raster family and surface, then run the 60fps pipeline or trigger a Safety Guard fault.</p>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+          <div id="surf-track" class="pill-track" aria-label="Execution Surface"></div>
+          <div class="pill-track">
+            <button id="mode-happy" class="nav-link on" style="padding:5px 12px;">Happy Path</button>
+            <button id="mode-fault" class="nav-link" style="padding:5px 12px;">Safety Guard</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="fault-bar" class="fault-bar" hidden>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <strong style="color:var(--warn);">Fault Simulation:</strong>
+          <div id="fault-pills" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+        </div>
+        <span style="color:var(--muted);">Observe how source rasters &amp; prior outputs stay protected.</span>
+      </div>
+
+      <div id="dataset-cards" class="ds-grid"></div>
+
+      <!-- Hero Pipeline Stage -->
+      <div class="panel" style="overflow:hidden;">
+        <div class="runprog">
+          <div style="display:flex; align-items:center; gap:10px; min-width:0;">
+            <span id="run-pulse" class="dot" style="background:var(--mod-red);"></span>
+            <strong id="run-file" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;"></strong>
+            <span id="run-stage-lbl" style="font-size:12px; color:var(--muted);"></span>
+          </div>
+          <div style="display:flex; align-items:center; gap:12px;">
+            <span id="run-throughput" style="font:500 12px var(--mono); color:var(--muted);">Ready</span>
+            <strong id="run-pct" style="font:700 14px var(--mono);">0%</strong>
+          </div>
+        </div>
+        <div class="bar-wrap"><div id="run-bar-fill" class="bar-fill"></div></div>
+
+        <div class="stage-svg-wrap">
+          <svg id="hero-svg" viewBox="0 0 1240 272" style="width:100%; min-width:780px; height:auto; display:block;">
+            <defs>
+              <pattern id="ro-dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+                <circle cx="2" cy="2" r="1.1" fill="var(--muted)" fill-opacity="0.22" />
+              </pattern>
+            </defs>
+            <rect x="0" y="0" width="1240" height="272" rx="14" fill="url(#ro-dot-grid)" />
+            <g id="hero-zones"></g>
+            <g id="hero-rail"></g>
+            <g id="hero-particles"></g>
+            <g id="hero-stations"></g>
+            <g id="hero-packet"></g>
+          </svg>
+        </div>
+
+        <div class="scrubber">
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <button id="btn-prev" class="btn">&larr; Prev</button>
+            <button id="btn-play" class="btn primary">Run Simulation</button>
+            <button id="btn-next" class="btn">Next &rarr;</button>
+            <button id="btn-reset" class="btn">Reset</button>
+            <button id="btn-speed" class="btn" style="font-family:var(--mono);">1x</button>
+          </div>
+          <span id="step-counter" style="font:600 12px var(--mono);">Stage 1 / 6</span>
+        </div>
+      </div>
+
+      <!-- 3-File Safety Monitor -->
+      <div id="fs-strip" class="grid-3"></div>
+
+      <!-- Stage Visual Inspector + Console -->
+      <div class="grid-12">
+        <div class="panel col-7" style="padding:18px; display:flex; flex-direction:column; gap:14px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <span id="st-badge" class="chip" style="font-weight:650;"></span>
+            <code id="st-module" class="code-chip"></code>
+          </div>
+          <div>
+            <h3 id="st-title" style="margin:0; font-size:16px; font-weight:650;"></h3>
+            <p id="st-desc" style="margin:6px 0 0; font-size:13px; color:var(--text-2);"></p>
+          </div>
+          <div id="stage-visual" style="background:var(--surface-2); border:1px solid var(--rule); border-radius:14px; padding:14px; display:flex; flex-direction:column; gap:10px; font-size:12px;"></div>
+          <div id="st-guarantee-box" style="padding:12px; border-radius:14px; border:1px solid var(--border); display:flex; gap:10px; font-size:12px;">
+            <span id="st-guarantee-icon" style="font-weight:700; font-size:15px;">✓</span>
+            <div>
+              <div style="font-weight:650; margin-bottom:2px;">Safety &amp; Architecture Guarantee</div>
+              <div id="st-guarantee" style="color:var(--text-2);"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-5" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="panel" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div class="pill-track">
+                <button id="log-cur" class="nav-link on" style="padding:5px 12px; font-size:12px;">Current Step</button>
+                <button id="log-cum" class="nav-link" style="padding:5px 12px; font-size:12px;">Full Stream</button>
+              </div>
+              <button id="copy-log-btn" class="btn" style="height:30px; font-size:12px;">Copy</button>
+            </div>
+            <div id="wire-console" class="console-box"></div>
+          </div>
+          <div id="bench-card" class="panel" style="padding:16px; display:flex; flex-direction:column; gap:8px; font-size:12px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Benchmarks -->
+    <section id="benchmarks" style="display:flex; flex-direction:column; gap:12px;">
+      <div class="sec-head">
+        <div>
+          <h2>Verified Gigabyte-Scale Benchmarks</h2>
+          <p>Whole-raster production benchmarks across orthophotos, continental land cover, and LiDAR DEMs.</p>
+        </div>
+      </div>
+      <div class="grid-3" style="font-size:12px;">
+        <div class="panel" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:14px;">1.10-GP Drone Orthophoto</strong>
+            <span class="chip" style="background:var(--ok-soft); color:var(--ok); border:0;">−96.5%</span>
+          </div>
+          <div style="font-family:var(--mono); color:var(--muted);">30,999 × 35,552 · 1.0 cm/px · RGB</div>
+          <div>
+            <div style="display:flex; justify-content:space-between;"><span>Raw BigTIFF</span><strong>3.31 GB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin:4px 0 8px;"><div style="width:100%;height:100%;background:var(--muted);opacity:0.35;"></div></div>
+            <div style="display:flex; justify-content:space-between;"><span>WebP q75 COG</span><strong style="color:var(--ok);">116.8 MB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin-top:4px;"><div style="width:4%;height:100%;background:var(--ok);"></div></div>
+          </div>
+          <div class="console-box" style="padding:8px;">python -m rasteropt --cli cog ortho.tif -c WEBP -q 75</div>
+        </div>
+
+        <div class="panel" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:14px;">Full-CONUS NLCD 2021</strong>
+            <span class="chip" style="background:var(--ok-soft); color:var(--ok); border:0;">−90.4%</span>
+          </div>
+          <div style="font-family:var(--mono); color:var(--muted);">161,190 × 104,424 · 16.83 GP Palette</div>
+          <div>
+            <div style="display:flex; justify-content:space-between;"><span>Raw UInt8</span><strong>16.83 GB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin:4px 0 8px;"><div style="width:100%;height:100%;background:var(--muted);opacity:0.35;"></div></div>
+            <div style="display:flex; justify-content:space-between;"><span>ZSTD Sparse COG (78.4 s)</span><strong style="color:var(--ok);">1.621 GB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin-top:4px;"><div style="width:10%;height:100%;background:var(--ok);"></div></div>
+          </div>
+          <div class="console-box" style="padding:8px;">python -m rasteropt --cli cog nlcd.tif -c ZSTD --effort max --sparse</div>
+        </div>
+
+        <div class="panel" style="padding:16px; display:flex; flex-direction:column; gap:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <strong style="font-size:14px;">USGS 1m LiDAR DEM</strong>
+            <span class="chip" style="background:var(--ok-soft); color:var(--ok); border:0;">−49.9% / −82%</span>
+          </div>
+          <div style="font-family:var(--mono); color:var(--muted);">10,012 × 10,012 · Float32 · 1.44 s</div>
+          <div>
+            <div style="display:flex; justify-content:space-between;"><span>Legacy LZW</span><strong>399.5 MB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin:4px 0 8px;"><div style="width:100%;height:100%;background:var(--muted);opacity:0.35;"></div></div>
+            <div style="display:flex; justify-content:space-between;"><span>ZSTD P3 / LERC ±0.01m</span><strong style="color:var(--ok);">200.3 / ~71.9 MB</strong></div>
+            <div class="bar-wrap" style="border-radius:999px; margin-top:4px;"><div style="width:18%;height:100%;background:var(--ok);"></div></div>
+          </div>
+          <div class="console-box" style="padding:8px;">python -m rasteropt --cli cog dem.tif -c LERC_ZSTD --max-z-error 0.01</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Platforms Parity -->
+    <section id="platforms" class="panel" style="padding:18px; display:flex; flex-direction:column; gap:12px;">
+      <div>
+        <h2 style="margin:0; font-size:17px; font-weight:650;">Four Surfaces, One Safety Standard</h2>
+        <p style="margin:2px 0 0; font-size:12px; color:var(--muted);">Parity verified across GDAL and Rasterio engines via <code class="code-chip">test_cross_engine.py</code>.</p>
+      </div>
+      <div style="overflow-x:auto;">
+        <table class="parity">
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th style="text-align:center;">Desktop</th>
+              <th style="text-align:center;">CLI</th>
+              <th style="text-align:center;">QGIS</th>
+              <th style="text-align:center;">RustGIS</th>
+            </tr>
+          </thead>
+          <tbody id="parity-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Quick Install -->
+    <section id="install" class="grid-3" style="font-size:13px;">
+      <div class="panel" style="padding:16px;">
+        <div style="font-weight:650; margin-bottom:6px;">1. Desktop App &amp; CLI</div>
+        <p style="margin:0; color:var(--text-2); font-size:12px;">Double-click <code class="code-chip">Raster Optimizer.cmd</code> (no Python on PATH required) or <code class="code-chip">.pyw</code>. Auto-discovers QGIS, OSGeo4W, Conda, or GDAL wheels.</p>
+      </div>
+      <div class="panel" style="padding:16px;">
+        <div style="font-weight:650; margin-bottom:6px;">2. QGIS Plugin (3.34 – 4.x)</div>
+        <p style="margin:0; color:var(--text-2); font-size:12px;">Install <code class="code-chip">raster_optimizer.zip</code> via Plugins Manager. Includes dockable workspace, Processing tools, Inspect, and Codec Advisor.</p>
+      </div>
+      <div class="panel" style="padding:16px;">
+        <div style="font-weight:650; margin-bottom:6px;">3. RustGIS Plugin (.rgplugin)</div>
+        <p style="margin:0; color:var(--text-2); font-size:12px;">Install via RustGIS Plugin Manager or <code class="code-chip">rustgis-cli</code>. Powered by <code class="code-chip">uv</code> Python 3.12 + prebuilt <code class="code-chip">rasterio</code> wheels.</p>
+      </div>
+    </section>
+
+    <footer>
+      Raster Optimizer v1.0.6 · &copy; 2026 Mustafa Mohammedain ·
+      <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL-3.0-or-later</a>
+      · Commercial licensing available via
+      <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/issues" target="_blank" rel="noopener">GitHub Issues</a>
+    </footer>
+  </main>
+
+  <script>
+    'use strict';
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    function svgEl(tag, attrs = {}, text = null) {
+      const el = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+      if (text !== null) el.textContent = text;
+      return el;
+    }
+
+    // Real professional logos for QGIS, RustGIS, Raster Optimizer Desktop, CLI & Raster Data Types
+    function surfaceLogoHtml(kind, size = 20) {
+      if (kind === 'desktop') {
+        return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M8 21 V11 Q8 8 11 8 H21" fill="none" stroke="var(--mod-silver)" stroke-width="5" stroke-linecap="round"/>
+          <path d="M56 8 L47.5 16.5 M47.5 9.5 V16.5 H54.5 M8 56 L16.5 47.5 M16.5 54.5 V47.5 H9.5" fill="none" stroke="var(--mod-red)" stroke-width="4.6" stroke-linecap="round"/>
+          <polygon points="30.5,14 37,17.5 30.5,21 24,17.5" fill="var(--mod-red)"/>
+          <polygon points="39.5,19 46,22.5 39.5,26 33,22.5" fill="var(--mod-red)"/>
+          <polygon points="21.5,19 28,22.5 21.5,26 15,22.5" fill="var(--mod-red)"/>
+          <polygon points="30.5,24 37,27.5 30.5,31 24,27.5" fill="var(--mod-red)"/>
+          <path d="M16 34 L30.5 41.5 L45 34" fill="none" stroke="var(--mod-silver)" stroke-width="4.5" stroke-linecap="round"/>
+        </svg>`;
+      }
+      if (kind === 'qgis') {
+        // Real QGIS logo: green Q ring + diagonal gold-orange arrow
+        return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="qgisRingGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#589632"/>
+              <stop offset="100%" stop-color="#93b023"/>
+            </linearGradient>
+            <linearGradient id="qgisArrowGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#ee7913"/>
+              <stop offset="100%" stop-color="#f0e64a"/>
+            </linearGradient>
+          </defs>
+          <path d="M15.5 4A11.5 11.5 0 1 0 24.4 22.8L20.8 19.2A6.5 6.5 0 1 1 22 15.5c0 1-.2 2-.6 2.8l3.7 3.7A11.4 11.4 0 0 0 27 15.5 11.5 11.5 0 0 0 15.5 4z" fill="url(#qgisRingGrad)"/>
+          <polygon points="15,15 21,15 29,23 29,29 23,29 15,21" fill="url(#qgisArrowGrad)"/>
+          <polygon points="16.5,16.5 21,16.5 27.5,23 27.5,27.5 23,27.5 16.5,21" fill="#ffffff" fill-opacity="0.22"/>
+        </svg>`;
+      }
+      if (kind === 'rustgis') {
+        // Real RustGIS emblem: rust-orange cog framing a segmented blue globe with orbit
+        return `<svg width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true">
+          <g fill="#d95f27">
+            <circle cx="16" cy="16" r="11.2"/>
+            <rect x="14.2" y="1.8" width="3.6" height="4.2" rx="1"/>
+            <rect x="14.2" y="26" width="3.6" height="4.2" rx="1"/>
+            <rect x="1.8" y="14.2" width="4.2" height="3.6" rx="1"/>
+            <rect x="26" y="14.2" width="4.2" height="3.6" rx="1"/>
+            <rect x="14.2" y="1.8" width="3.6" height="4.2" rx="1" transform="rotate(45 16 16)"/>
+            <rect x="14.2" y="26" width="3.6" height="4.2" rx="1" transform="rotate(45 16 16)"/>
+            <rect x="1.8" y="14.2" width="4.2" height="3.6" rx="1" transform="rotate(45 16 16)"/>
+            <rect x="26" y="14.2" width="4.2" height="3.6" rx="1" transform="rotate(45 16 16)"/>
+          </g>
+          <circle cx="16" cy="16" r="7.4" fill="#1d4ed8"/>
+          <ellipse cx="16" cy="16" rx="3.4" ry="7.2" fill="none" stroke="#60a5fa" stroke-width="1.2"/>
+          <line x1="8.8" y1="16" x2="23.2" y2="16" stroke="#60a5fa" stroke-width="1.2"/>
+          <ellipse cx="16" cy="16" rx="12.5" ry="3.8" transform="rotate(-24 16 16)" fill="none" stroke="#fbbf24" stroke-width="1.6"/>
+        </svg>`;
+      }
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5" fill="none" stroke="var(--mod-silver)" stroke-width="2"/><path d="M7.5 9.5L11 12.5 7.5 15.5M12.5 15.5H16.5" fill="none" stroke="var(--mod-red)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+
+    function dataTypeIconHtml(kind, size = 22) {
+      const icons = {
+        ortho: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="15" rx="2.5" stroke="var(--mod-silver)"/><circle cx="8.5" cy="9.5" r="1.9" fill="var(--mod-red)" stroke="none"/><path d="M4.5 17.5 9.5 12.5l3.5 3.5 2.5-2.5 3.5 3.5" stroke="var(--mod-red)"/></g></svg>`,
+        rgbnir: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 4 7.5 12 11.5 20 7.5z" fill="var(--mod-red)" stroke="var(--mod-red)" stroke-width="1.2"/><path d="M4 11.5 12 15.5 20 11.5M4 15.5 12 19.5 20 15.5" stroke="var(--mod-silver)"/><circle cx="19" cy="5" r="2" fill="var(--mod-red)" stroke="none"/></g></svg>`,
+        dem: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 19.5 9.5 7.5l3.9 6.6" stroke="var(--mod-silver)"/><path d="M2.5 19.5h19" stroke="var(--mod-silver)"/><path d="M10.6 19.5 15.6 12l5.9 7.5z" fill="var(--mod-red)" stroke="var(--mod-red)" stroke-width="1.2"/></g></svg>`,
+        thematic: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3.5 7.5 12 12l8.5-4.5z" fill="var(--mod-red)" stroke="var(--mod-red)" stroke-width="1.2"/><path d="m3.5 12 8.5 4.5 8.5-4.5M3.5 16 12 20.5l8.5-4.5" stroke="var(--mod-silver)"/></g></svg>`,
+      };
+      return icons[kind] || icons.ortho;
+    }
+
+    function stageIconSvg(idx, cx, cy, isOn) {
+      const g = svgEl('g', { transform: `translate(${cx - 11}, ${cy - 11})` });
+      const silver = isOn ? '#ffffff' : 'var(--mod-silver)';
+      const red = isOn ? '#ffffff' : 'var(--mod-red)';
+      if (idx === 0) {
+        g.appendChild(svgEl('path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', fill: 'none', stroke: silver, 'stroke-width': 1.9 }));
+        g.appendChild(svgEl('circle', { cx: 12, cy: 13, r: 2.3, fill: red }));
+      } else if (idx === 1) {
+        g.appendChild(svgEl('rect', { x: 2.5, y: 5, width: 6.5, height: 12, rx: 1.5, fill: 'none', stroke: silver, 'stroke-width': 1.8 }));
+        g.appendChild(svgEl('rect', { x: 15, y: 5, width: 6.5, height: 12, rx: 1.5, fill: 'none', stroke: silver, 'stroke-width': 1.8 }));
+        g.appendChild(svgEl('path', { d: 'M9 11h6m-2-2l2 2-2 2', fill: 'none', stroke: red, 'stroke-width': 2, 'stroke-linecap': 'round' }));
+      } else if (idx === 2) {
+        g.appendChild(svgEl('path', { d: 'M3.5 7H7l9 10h2.5M3.5 17H7l2.6-2.9M13.4 9.9 16 7h2.5', fill: 'none', stroke: silver, 'stroke-width': 1.9, 'stroke-linecap': 'round' }));
+        g.appendChild(svgEl('path', { d: 'M18 4.5 20.5 7 18 9.5M18 14.5 20.5 17 18 19.5', fill: 'none', stroke: red, 'stroke-width': 2, 'stroke-linecap': 'round' }));
+      } else if (idx === 3) {
+        g.appendChild(svgEl('path', { d: 'M4.2 15.5 A4 4 0 0 1 6.5 8.1 A5.5 5.5 0 0 1 17.3 8.3 A4 4 0 0 1 19.8 15.5', fill: 'none', stroke: silver, 'stroke-width': 1.9, 'stroke-linecap': 'round' }));
+        [[7.6,11.2], [12.7,11.2], [7.6,16.3], [12.7,16.3]].forEach(([rx, ry]) => g.appendChild(svgEl('rect', { x: rx, y: ry, width: 3.6, height: 3.6, rx: 0.8, fill: red })));
+      } else if (idx === 4) {
+        [[3.5,3.5], [9.5,3.5], [3.5,9.5]].forEach(([rx, ry]) => g.appendChild(svgEl('rect', { x: rx, y: ry, width: 4.5, height: 4.5, rx: 1, fill: silver })));
+        g.appendChild(svgEl('circle', { cx: 14, cy: 14, r: 4.1, fill: 'none', stroke: red, 'stroke-width': 2 }));
+        g.appendChild(svgEl('path', { d: 'M17.2 17.2L20.5 20.5', fill: 'none', stroke: red, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
+      } else {
+        g.appendChild(svgEl('path', { d: 'M4 9h14l-3-3M20 15H6l3 3', fill: 'none', stroke: silver, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+        g.appendChild(svgEl('circle', { cx: 12, cy: 12, r: 2.3, fill: red }));
+      }
+      return g;
+    }
+
+    const DATASETS = [
+      {
+        id: 'drone', short: '1.10 GP Drone RGB', family: 'RGB Ortho', icon: 'ortho', badge: '−96.5%', badgeTone: 'var(--ok)',
+        file: 'drone_ortho_1cm_gigapixel_rgb.tif', stem: 'drone_ortho_1cm_gigapixel_rgb',
+        dims: '30,999 × 35,552 · Byte 3-band RGB', bands: ['Red (8-bit)', 'Green (8-bit)', 'Blue (8-bit)'],
+        codec: 'WebP q75 COG (Auto: JPEG q80)', predictor: 'None (lossy)', ovrResamp: 'AVERAGE',
+        overviews: ['2×', '4×', '8×', '16×', '32×', '64×', '128×'],
+        beforeMB: 3310, afterMB: 116.8, beforeLabel: '3.31 GB raw BigTIFF', beforeShort: '3.31 GB', afterLabel: '116.8 MB WebP COG', afterShort: '116.8 MB', afterPct: 4, throughput: '384 MB/s',
+        verifyNote: 'Valid OGC COG, 7 overviews [2..128], mask preserved, 37.83 dB WebP / 46.79 dB JPEG PSNR',
+        routeRule: 'Byte + 3-band RGB -> JPEG q80 (or WebP q75)', creationOpts: 'TILED=YES COMPRESS=WEBP QUALITY=75 OVERVIEW_RESAMPLING=AVERAGE',
+      },
+      {
+        id: 'rgbnir', short: 'NAIP 4-Band RGB+NIR', family: 'Multispectral', icon: 'rgbnir', badge: 'NIR Protected', badgeTone: 'var(--c2)',
+        file: 'naip_60cm_4band_rgbn.tif', stem: 'naip_60cm_4band_rgbn',
+        dims: '60 cm · Byte 4-band (fourth_band=auto)', bands: ['Red (8-bit)', 'Green (8-bit)', 'Blue (8-bit)', 'Band 4 NIR (non-binary data detected)'],
+        codec: 'Lossless ZSTD (Predictor 2) COG', predictor: '2 (Horizontal Diff)', ovrResamp: 'AVERAGE',
+        overviews: ['2×', '4×', '8×', '16×'],
+        beforeMB: 840, afterMB: 352, beforeLabel: '4-band RGB+NIR source', beforeShort: '840 MB', afterLabel: 'Lossless ZSTD · NIR intact', afterShort: '352 MB', afterPct: 42, throughput: '295 MB/s',
+        verifyNote: 'alpha_looks_like_data() scanned Band 4 & NIR tokens -> JPEG/WebP blocked, 0 NIR pixels lost',
+        routeRule: '4th band contains non-{0,255} values or NIR token -> lossless ZSTD', creationOpts: 'COMPRESS=ZSTD PREDICTOR=2 ZSTD_LEVEL=9',
+      },
+      {
+        id: 'dem', short: 'USGS 1m LiDAR DEM', family: 'DEM / DSM', icon: 'dem', badge: '−49.9% / −82%', badgeTone: 'var(--ok)',
+        file: 'usgs_3dep_1m_colorado_noncog_dem_f32.tif', stem: 'usgs_3dep_1m_colorado_noncog_dem_f32',
+        dims: '10,012 × 10,012 · Float32 1-band', bands: ['Elevation Float32 (1,526–1,890 m)'],
+        codec: 'LERC_ZSTD ±0.01m (Auto: ZSTD P3)', predictor: '3 (Float) / LERC', ovrResamp: 'AVERAGE',
+        overviews: ['2×', '4×', '8×', '16×', '32×'],
+        beforeMB: 399.5, afterMB: 71.9, beforeLabel: '399.5 MB Legacy LZW', beforeShort: '399.5 MB', afterLabel: '200.3 MB ZSTD / ~71.9 MB LERC', afterShort: '~71.9 MB', afterPct: 18, throughput: '277 MB/s',
+        verifyNote: 'Auto ZSTD P3: 0.000 m diff across 99.46M cells (1.44 s); LERC_ZSTD ±0.01 m reaches ~71.9 MB (-82.0%)',
+        routeRule: 'Float32 -> ZSTD P3 (or opt-in LERC_ZSTD with MAX_Z_ERROR=0.01)', creationOpts: 'COMPRESS=LERC_ZSTD MAX_Z_ERROR=0.01 OVERVIEW_COMPRESS=LERC_ZSTD',
+      },
+      {
+        id: 'nlcd', short: 'CONUS NLCD Land Cover', family: 'Thematic Map', icon: 'thematic', badge: '−90.4%', badgeTone: 'var(--ok)',
+        file: 'nlcd_2021_conus_30m_palette.tif', stem: 'nlcd_2021_conus_30m_palette',
+        dims: '161,190 × 104,424 · 16.83 GP UInt8 Palette', bands: ['Class ID UInt8 + 256-entry Color Table'],
+        codec: 'ZSTD (--effort max --sparse)', predictor: 'None (palette)', ovrResamp: 'NEAREST',
+        overviews: ['2×', '4×', '8×', '16×', '32×', '64×', '128×', '256×', '512×', '1024×', '2048×'],
+        beforeMB: 16830, afterMB: 1621, beforeLabel: '16.83 GB raw / 1.636 GB LZW', beforeShort: '16.83 GB', afterLabel: '1.621 GB ZSTD COG (78.4 s)', afterShort: '1.621 GB', afterPct: 10, throughput: '215 MB/s',
+        verifyNote: 'Bit-exact: 0 mismatches across 16.83B pixels; 256-entry palette & 11 NEAREST overviews preserved',
+        routeRule: 'Color table present -> DEFLATE + NEAREST (or ZSTD sparse)', creationOpts: 'COMPRESS=ZSTD LEVEL=22 SPARSE_OK=TRUE OVERVIEW_RESAMPLING=NEAREST',
+      },
+    ];
+
+    const SURFACES = [
+      { id: 'desktop', label: 'Desktop App', icon: 'desktop', zoneA: 'Edge / Chrome SPA', zoneB: 'app.py -> worker.py', zoneC: 'osgeo.gdal (cog_options.py)' },
+      { id: 'qgis', label: 'QGIS Plugin', icon: 'qgis', zoneA: 'Dockable Workspace', zoneB: 'ScopedGdal Mutex', zoneC: 'osgeo.gdal (Processing)' },
+      { id: 'rustgis', label: 'RustGIS Plugin', icon: 'rustgis', zoneA: 'RustGIS Ribbon / CLI', zoneB: 'JSON-Lines Stdio', zoneC: 'rasterio + numpy' },
+      { id: 'cli', label: 'Headless CLI', icon: 'cli', zoneA: '--cli Terminal', zoneB: 'cli.py -> worker.py', zoneC: 'osgeo.gdal (cog_options.py)' },
+    ];
+
+    const FAULTS = [
+      { id: 'cancel', label: 'Cancel Mid-Write', triggerStep: 3 },
+      { id: 'symlink', label: 'Symlink Self-Overwrite', triggerStep: 0 },
+      { id: 'drift', label: 'Verify CRS / NoData Drift', triggerStep: 4 },
+      { id: 'sizeguard', label: 'Size Guard Kept Original', triggerStep: 5 },
+    ];
+
+    const STATIONS = [
+      { id: 0, num: '01', name: 'Ingest & Guard', verb: 'Canonicalizing paths & checking symlinks…' },
+      { id: 1, num: '02', name: 'Isolation', verb: 'Handing off across isolation boundary…' },
+      { id: 2, num: '03', name: 'Auto-Route', verb: 'Grid-sampling & scanning 4th band…' },
+      { id: 3, num: '04', name: 'Temp Write', verb: 'Encoding COG tiles & overview pyramids…' },
+      { id: 4, num: '05', name: '7-Pt Verify', verb: 'Comparing temp GeoTIFF vs source snapshot…' },
+      { id: 5, num: '06', name: 'Atomic Swap', verb: 'Promoting verified output via os.replace()…' },
+    ];
+
+    const PARITY = [
+      { cap: 'Optimize (COG) & Compress (GeoTIFF)', d: true, c: true, q: true, r: true },
+      { cap: 'LERC / LERC_DEFLATE / LERC_ZSTD + max error', d: true, c: true, q: true, r: true },
+      { cap: '4th-Band Choice (auto / data / alpha) & Sparse Tiles', d: true, c: true, q: true, r: true },
+      { cap: 'Polygon Clip (SQL filter, crop, all-touched)', d: true, c: true, q: true, r: false },
+      { cap: 'Inspect + COG Validator + Codec Advisor', d: true, c: true, q: true, r: true },
+      { cap: 'Grid-Sampled Output Size Estimate (± range)', d: true, c: false, q: false, r: false },
+      { cap: '7-Point Source Safety Verification', d: true, c: true, q: true, r: true },
+    ];
+
+    const state = {
+      datasetId: 'drone', surfaceId: 'desktop', simPos: 0.78, playing: false, speed: 1,
+      faultMode: false, faultId: 'cancel', logMode: 'cur', rafId: null, lastTs: 0, lastFullDraw: 0,
+    };
+
+    const currentStepIdx = () => Math.min(5, Math.max(0, Math.floor(state.simPos)));
+    const currentSubT = () => Math.min(1, Math.max(0, state.simPos - currentStepIdx()));
+    const maxSimPos = () => !state.faultMode ? 5.98 : ((FAULTS.find(x => x.id === state.faultId)?.triggerStep ?? 5) + 0.92);
+    const isHaltedAt = (stepIdx) => state.faultMode && stepIdx === FAULTS.find(x => x.id === state.faultId)?.triggerStep;
+    const fmtDynamicMB = (mb) => mb >= 1024 ? `${(mb / 1000).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+
+    function getStepContent(stepIdx, subT, ds, surfId) {
+      const targetName = `${ds.stem}_COG.tif`;
+      const fault = isHaltedAt(stepIdx) ? FAULTS.find(x => x.id === state.faultId) : null;
+      if (stepIdx === 0) {
+        if (fault && fault.id === 'symlink') return {
+          module: 'common.py (paths_refer_to_same_file)', title: 'Blocked: Output Resolves to Input File',
+          desc: `Output alias ${targetName} resolves via os.path.realpath() and os.path.samefile() back to ${ds.file}. Halts before opening any write handle.`,
+          guarantee: 'Zero chance of overwriting source data via symlinks, hardlinks, or folder rescans.',
+          lines: [`[CHECK] realpath(${targetName}) == realpath(${ds.file})`, `[CHECK] os.path.samefile() -> True`, `[BLOCKED] Error: output path refers to input file`]
+        };
+        return {
+          module: surfId === 'rustgis' ? 'rio_engine.py' : 'common.py + cog_plan.py', title: 'Scan Inputs & Guard Against Self-Overwrite',
+          desc: `Canonicalizes paths with os.path.realpath() and os.path.samefile() for ${ds.file}. Excludes *_COG / *_compressed files and temp markers; collisions default to _2 rename.`,
+          guarantee: 'Sources stay strictly read-only. Symlinks and prior outputs are never clobbered.',
+          lines: [`[PLAN] input=${ds.file} (read-only)`, `[SCAN] excluded *_COG, *_compressed, .ro_tmp_*`, `[PASS] policy=rename -> target=${targetName}`]
+        };
+      }
+      if (stepIdx === 1) {
+        if (surfId === 'desktop') return {
+          module: 'app.py -> worker.py', title: 'Spawn Isolated GDAL Child Process',
+          desc: 'app.py validates Host=127.0.0.1 + X-Token, writes running_job.json for crash-resumable UI polling, and spawns python -m rasteropt --worker cfg.json.',
+          guarantee: 'app.py never imports osgeo.gdal, so a native GDAL crash cannot bring down the UI.',
+          lines: [`POST /api/run (Host=127.0.0.1, X-Token=verified)`, `[STATE] wrote running_job.json`, `[SPAWN] gdal_python -m rasteropt --worker cfg.json`]
+        };
+        if (surfId === 'qgis') return {
+          module: 'gdal_scope.py (Dockable Workspace)', title: 'Enter Thread-Local ScopedGdal Context',
+          desc: 'The dockable QGIS workspace queues a background Processing task. ScopedGdal acquires a mutex lock and makes all GDAL config options thread-local.',
+          guarantee: 'QGIS’s global GDAL_CACHEMAX, config options, and exception mode are restored on exit or cancel.',
+          lines: [`with ScopedGdal(gdal): # mutex acquired`, `  gdal.SetThreadLocalConfigOption(...)`, `  # QGIS GDAL_CACHEMAX untouched`]
+        };
+        if (surfId === 'rustgis') return {
+          module: 'rustgis_plugin.py -> main.py', title: 'Dispatch Over JSON-Lines Stdio (ABI v1)',
+          desc: 'RustGIS launches the Python 3.12 (uv) process plugin and dispatches a JSON-lines tool request to main.handle(), invoking rio_engine.py.',
+          guarantee: 'Zero osgeo.gdal dependencies; uses prebuilt PyPI rasterio wheels with GDAL 3.12+.',
+          lines: [`{"id":1,"tool":"optimize-cog","params":{"input":"${ds.file}"}}`, `-> main.handle() -> rio_engine.optimize_one_cog()`]
+        };
+        return {
+          module: 'cli.py -> worker.py', title: 'Spawn Headless CLI Subprocess',
+          desc: 'cli.py discovers the best local GDAL environment via engine.find_best_engine() and launches --worker directly.',
+          guarantee: 'Deterministic exit codes: 0 ok/skipped, 1 none, 2 setup error, 3 partial failure.',
+          lines: [`python -m rasteropt --cli cog ${ds.file} --auto-route`, `[ENGINE] engine.find_best_engine() -> spawning --worker`]
+        };
+      }
+      if (stepIdx === 2) return {
+        module: surfId === 'rustgis' ? 'common.py + rio_engine.py' : 'cog_options.py + verify.py', title: 'Grid-Sample Estimate, 4th-Band Scan & Route',
+        desc: `Builds unified options via cog_options.py, measures sample tiles for output estimation, and scans 4-band blocks + NIR tokens. ${ds.routeRule}.`,
+        guarantee: 'NIR data and partial alpha (1–254) stay lossless unless fourth_band="alpha" is explicitly verified.',
+        lines: [`[INSPECT] ${ds.dims}`, `[SCAN] 4th-band block scan (${Math.round(subT * 32)}/32 blocks)`, `[ROUTE] codec=${ds.codec} | predictor=${ds.predictor}`]
+      };
+      if (stepIdx === 3) {
+        const pct = fault && fault.id === 'cancel' ? Math.min(44, Math.round(subT * 44)) : Math.round(subT * 100);
+        if (fault && fault.id === 'cancel' && subT > 0.55) return {
+          module: 'PipeFeedback (cancel_file)', title: 'Cancelled Mid-Write: Temp File Discarded',
+          desc: `Worker detects cancel_file within <= 0.2 s while writing .${ds.stem}.ro_tmp_4812_1.tif, stops cleanly, and deletes the partial temp file.`,
+          guarantee: 'Both the source raster and any existing output at the target path remain 100% untouched.',
+          lines: [`F|1|1|0|${ds.file}`, `S|Writing COG (${ds.creationOpts})`, `P|44`, `[CANCEL] cancel_file detected -> deleted .ro_tmp_4812_1.tif`, `D|0|1|0|0`]
+        };
+        return {
+          module: surfId === 'rustgis' ? 'rio_engine.py' : 'cog.py / compress.py', title: 'Encode Tiles & Overviews to Temp GeoTIFF',
+          desc: `Streams compressed tiles and ${ds.overviews.length} overview levels into .${ds.stem}.ro_tmp_4812_1.tif while emitting stdout progress and polling cancel_file.`,
+          guarantee: 'No half-written file ever exists under the final target filename.',
+          lines: [`F|1|1|0|${ds.file}`, `S|Writing COG (${ds.creationOpts})`, `P|${pct}`]
+        };
+      }
+      if (stepIdx === 4) {
+        if (fault && fault.id === 'drift' && subT > 0.6) return {
+          module: 'verify.compare()', title: 'Blocked: Temp File Failed 7-Point Verification',
+          desc: 'verify.compare() detected a NoData mismatch in the written temp GeoTIFF compared to the source snapshot. Promotion is aborted.',
+          guarantee: 'Silent CRS loss or NoData corruption can never replace an existing deliverable.',
+          lines: [`[PASS] Dimensions & Band Count`, `[PASS] CRS (osr.IsSame) & Geotransform`, `[FAIL] NoData band 1 changed: -9999.0 -> None`, `[ABORT] temp discarded; target untouched`]
+        };
+        return {
+          module: surfId === 'rustgis' ? 'rio_engine._verify_output()' : 'verify.compare()', title: 'Verify Temp Output Against Source Snapshot',
+          desc: 'Opens the written temp file and verifies 7 structural and geospatial invariants against the pre-write source snapshot.',
+          guarantee: ds.verifyNote,
+          lines: [`[PASS] Dimensions & Band Count match`, `[PASS] Data Type match`, `[PASS] CRS (osr.IsSame) & Geotransform <= 1e-6`, `[PASS] NoData & internal mask verified`]
+        };
+      }
+      if (fault && fault.id === 'sizeguard') return {
+        module: 'compress.py (--keep-smaller)', title: 'Size Guard: Output Not Smaller, Kept Original',
+        desc: `Compress compared sizes after verification and saw the output was not smaller than ${ds.file}. Temp file was discarded.`,
+        guarantee: 'Already-compressed rasters never grow when --keep-smaller is enabled.',
+        lines: [`[CHECK] final_bytes >= original_bytes (--keep-smaller)`, `[SKIP] discarded temp; kept original file`, `D|0|1|1|0 (exit code 0)`]
+      };
+      return {
+        module: surfId === 'rustgis' ? 'rio_engine.py (os.replace)' : 'os.replace() + sidecar cleanup', title: 'Atomically Promote Output & Clean Sidecars',
+        desc: `Promotes verified temp file to ${targetName} via os.replace(), cleans stale .aux.xml / .ovr / .msk sidecars, and logs final savings.`,
+        guarantee: `Delivered ${ds.afterLabel} while leaving ${ds.file} byte-for-byte untouched.`,
+        lines: [`[REPLACE] os.replace(.ro_tmp_4812_1.tif, ${targetName})`, `R|{"file":"${targetName}","before":"${ds.beforeLabel}","after":"${ds.afterLabel}","ok":true}`, `D|1|1|0|0`]
+      };
+    }
+
+    function renderStaticShell() {
+      const surfEl = document.getElementById('surf-track');
+      surfEl.innerHTML = SURFACES.map(s => {
+        const active = s.id === state.surfaceId;
+        return `<button data-surf="${s.id}" class="nav-link ${active ? 'on' : ''}">${surfaceLogoHtml(s.icon, 18)}<span>${s.label}</span></button>`;
+      }).join('');
+      surfEl.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { state.surfaceId = b.getAttribute('data-surf'); renderFull(); }));
+
+      const happyBtn = document.getElementById('mode-happy');
+      const faultBtn = document.getElementById('mode-fault');
+      happyBtn.className = !state.faultMode ? 'nav-link on' : 'nav-link';
+      faultBtn.className = state.faultMode ? 'nav-link on' : 'nav-link';
+
+      const fBar = document.getElementById('fault-bar');
+      fBar.hidden = !state.faultMode;
+      if (state.faultMode) {
+        document.getElementById('fault-pills').innerHTML = FAULTS.map(f => {
+          const active = f.id === state.faultId;
+          return `<button data-fault="${f.id}" class="btn" style="height:28px;font-size:12px;${active ? 'background:var(--warn);border-color:var(--warn);color:#fff;' : ''}">${f.label}</button>`;
+        }).join('');
+        document.getElementById('fault-pills').querySelectorAll('button').forEach(b => {
+          b.addEventListener('click', () => {
+            state.faultId = b.getAttribute('data-fault');
+            const f = FAULTS.find(x => x.id === state.faultId);
+            if (f) state.simPos = f.triggerStep + 0.85;
+            stopPlay(); renderFull();
+          });
+        });
+      }
+
+      const dsWrap = document.getElementById('dataset-cards');
+      dsWrap.innerHTML = DATASETS.map(d => {
+        const active = d.id === state.datasetId;
+        return `
+          <button data-ds="${d.id}" class="ds-card ${active ? 'on' : ''}">
+            <div class="ds-ic">${dataTypeIconHtml(d.icon, 22)}</div>
+            <div style="min-width:0; flex:1;">
+              <div style="font-size:13px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${d.short}</div>
+              <div style="display:flex; align-items:center; gap:6px; margin-top:2px; font-size:12px;">
+                <span style="font-weight:650; color:${d.badgeTone};">${d.badge}</span>
+                <span style="color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${d.family}</span>
+              </div>
+            </div>
+          </button>
+        `;
+      }).join('');
+      dsWrap.querySelectorAll('button').forEach(b => b.addEventListener('click', () => { state.datasetId = b.getAttribute('data-ds'); renderFull(); }));
+    }
+
+    function renderHeroFrame() {
+      const ds = DATASETS.find(d => d.id === state.datasetId);
+      const surf = SURFACES.find(s => s.id === state.surfaceId);
+      const stepIdx = currentStepIdx();
+      const subT = currentSubT();
+      const halted = isHaltedAt(stepIdx) && subT > 0.55;
+      const xs = STATIONS.map((_, i) => 110 + i * 204);
+      const railY = 148;
+
+      const fracIdx = Math.min(5, Math.max(0, state.simPos));
+      const i0 = Math.floor(fracIdx);
+      const i1 = Math.min(5, i0 + 1);
+      const localT = fracIdx - i0;
+      const moveT = localT > 0.72 ? (localT - 0.72) / 0.28 : 0;
+      const smoothMove = moveT * moveT * (3 - 2 * moveT);
+      const pktX = xs[i0] + (xs[i1] - xs[i0]) * smoothMove;
+
+      const overallPct = Math.min(100, Math.round((state.simPos / 5.95) * 100));
+      document.getElementById('run-file').textContent = ds.file;
+      document.getElementById('run-stage-lbl').textContent = halted ? 'Safety Guard Triggered' : STATIONS[stepIdx].verb;
+      document.getElementById('run-throughput').textContent = stepIdx === 3 && !halted ? ds.throughput : (stepIdx === 5 && !halted ? 'Verified COG' : surf.label);
+      document.getElementById('run-pct').textContent = `${overallPct}%`;
+      const barFill = document.getElementById('run-bar-fill');
+      barFill.style.width = `${overallPct}%`;
+      barFill.style.background = halted ? 'var(--err)' : (stepIdx === 5 && subT > 0.6 ? 'var(--ok)' : 'var(--brand)');
+
+      const engDot = document.getElementById('eng-dot');
+      const engLbl = document.getElementById('eng-label');
+      if (halted) { engDot.style.background = 'var(--err)'; engDot.className = 'dot'; engLbl.textContent = 'Guarded · Safe'; }
+      else if (state.playing) { engDot.style.background = 'var(--mod-red)'; engDot.className = 'dot pulse'; engLbl.textContent = `Running · ${overallPct}%`; }
+      else if (stepIdx === 5) { engDot.style.background = 'var(--ok)'; engDot.className = 'dot'; engLbl.textContent = 'Verified ✓'; }
+      else { engDot.style.background = 'var(--ok)'; engDot.className = 'dot'; engLbl.textContent = 'GDAL · Ready'; }
+
+      const zonesEl = document.getElementById('hero-zones');
+      zonesEl.innerHTML = '';
+      const zoneDefs = [
+        { x: 24, w: 172, title: 'SURFACE', sub: surf.zoneA, color: 'var(--c1)' },
+        { x: 214, w: 196, title: 'ISOLATION', sub: surf.zoneB, color: 'var(--c2)' },
+        { x: 428, w: 382, title: 'EXECUTION ENGINE', sub: surf.zoneC, color: 'var(--c3)' },
+        { x: 828, w: 388, title: 'ATOMIC SAFETY GATE', sub: 'verify.compare -> os.replace', color: 'var(--mark)' },
+      ];
+      for (const z of zoneDefs) {
+        zonesEl.appendChild(svgEl('rect', { x: z.x, y: 18, width: z.w, height: 236, rx: 14, fill: `color-mix(in srgb, ${z.color} 7%, var(--surface))`, stroke: z.color, 'stroke-width': 1.2, 'stroke-opacity': 0.35 }));
+        zonesEl.appendChild(svgEl('text', { x: z.x + 12, y: 38, fill: z.color, 'font-size': 12, 'font-weight': '700' }, z.title));
+        zonesEl.appendChild(svgEl('text', { x: z.x + 12, y: 55, fill: 'var(--muted)', 'font-size': 12 }, z.sub));
+      }
+
+      const railEl = document.getElementById('hero-rail');
+      railEl.innerHTML = '';
+      railEl.appendChild(svgEl('line', { x1: xs[0], y1: railY, x2: xs[5], y2: railY, stroke: 'var(--border)', 'stroke-width': 6, 'stroke-linecap': 'round' }));
+      railEl.appendChild(svgEl('line', { x1: xs[0], y1: railY, x2: pktX, y2: railY, stroke: halted ? 'var(--err)' : 'var(--brand)', 'stroke-width': 6, 'stroke-linecap': 'round' }));
+
+      const partEl = document.getElementById('hero-particles');
+      partEl.innerHTML = '';
+      if (pktX > xs[0] + 16) {
+        const phase = (performance.now() / 650) % 1;
+        for (let k = 0; k < 4; k++) {
+          const px = xs[0] + (pktX - xs[0]) * ((phase + k * 0.25) % 1);
+          partEl.appendChild(svgEl('circle', { cx: px, cy: railY, r: 3.2, fill: '#ffffff', 'fill-opacity': 0.88 }));
+        }
+      }
+
+      const stEl = document.getElementById('hero-stations');
+      stEl.innerHTML = '';
+      STATIONS.forEach((st, idx) => {
+        const x = xs[idx];
+        const done = idx < stepIdx;
+        const cur = idx === stepIdx;
+        const stHalt = cur && halted;
+        const fill = stHalt ? 'var(--err)' : (cur ? 'var(--brand)' : (done ? 'var(--ok)' : 'var(--surface)'));
+        const stroke = stHalt ? 'var(--err)' : (cur ? 'var(--brand)' : (done ? 'var(--ok)' : 'var(--border)'));
+
+        const g = svgEl('g', { style: 'cursor: pointer;' });
+        g.addEventListener('click', () => { stopPlay(); state.simPos = Math.min(maxSimPos(), idx + 0.85); renderFull(); });
+        g.appendChild(svgEl('circle', { cx: x, cy: railY, r: 25, fill, stroke, 'stroke-width': 2.5 }));
+        g.appendChild(stageIconSvg(idx, x, railY, cur || done || stHalt));
+        g.appendChild(svgEl('text', { x, y: railY + 48, 'text-anchor': 'middle', fill: cur ? 'var(--text)' : 'var(--muted)', 'font-size': 13, 'font-weight': cur ? '700' : '500' }, st.name));
+        stEl.appendChild(g);
+      });
+
+      const pktEl = document.getElementById('hero-packet');
+      pktEl.innerHTML = '';
+      let pktText = ds.beforeShort;
+      if (halted) pktText = 'GUARDED';
+      else if (stepIdx === 3) pktText = fmtDynamicMB(ds.beforeMB + (ds.afterMB - ds.beforeMB) * subT);
+      else if (stepIdx === 4) pktText = '7/7 verify';
+      else if (stepIdx === 5) pktText = ds.afterShort;
+      const pw = Math.max(88, pktText.length * 7.8 + 20);
+      pktEl.setAttribute('transform', `translate(${pktX}, 88)`);
+      pktEl.appendChild(svgEl('rect', { x: -pw / 2, y: -15, width: pw, height: 28, rx: 14, fill: halted ? 'var(--err)' : (stepIdx === 5 ? 'var(--ok)' : 'var(--text)'), stroke: 'var(--surface)', 'stroke-width': 2 }));
+      pktEl.appendChild(svgEl('text', { x: 0, y: 4, 'text-anchor': 'middle', fill: 'var(--surface)', 'font-size': 12, 'font-weight': '700' }, pktText));
+      pktEl.appendChild(svgEl('polygon', { points: '-5,13 5,13 0,20', fill: halted ? 'var(--err)' : (stepIdx === 5 ? 'var(--ok)' : 'var(--text)') }));
+
+      document.getElementById('step-counter').textContent = `Stage ${stepIdx + 1} / 6`;
+    }
+
+    function renderFsStrip() {
+      const ds = DATASETS.find(d => d.id === state.datasetId);
+      const stepIdx = currentStepIdx();
+      const subT = currentSubT();
+      const halted = isHaltedAt(stepIdx) && subT > 0.55;
+      const fault = halted ? FAULTS.find(x => x.id === state.faultId) : null;
+
+      let tmpStatus = 'Not created', tmpTone = 'var(--muted)';
+      if (fault && fault.id !== 'symlink') { tmpStatus = 'Discarded cleanly'; tmpTone = 'var(--warn)'; }
+      else if (stepIdx === 3) { tmpStatus = `Encoding ${Math.round(subT * 50)}/50 tiles`; tmpTone = 'var(--mark)'; }
+      else if (stepIdx === 4) { tmpStatus = 'Verified 7/7 checks'; tmpTone = 'var(--c2)'; }
+      else if (stepIdx === 5) { tmpStatus = 'Promoted via os.replace()'; tmpTone = 'var(--ok)'; }
+
+      let outStatus = 'Planned (not touched)', outTone = 'var(--muted)';
+      if (fault) { outStatus = fault.id === 'sizeguard' ? 'Kept original (--keep-smaller)' : 'Untouched / Safe'; outTone = 'var(--warn)'; }
+      else if (stepIdx === 5) { outStatus = `Replaced (${ds.afterShort})`; outTone = 'var(--ok)'; }
+
+      document.getElementById('fs-strip').innerHTML = `
+        <div class="panel" style="padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px;">
+          <div style="min-width:0;"><div style="color:var(--muted);">Source Raster</div><div style="font-family:var(--mono); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${ds.file}</div></div>
+          <span class="chip" style="background:var(--ok-soft); color:var(--ok); border:0;">Read-Only ✓</span>
+        </div>
+        <div class="panel" style="padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px;">
+          <div style="min-width:0;"><div style="color:var(--muted);">Temp Staging</div><div style="font-family:var(--mono); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">.${ds.stem}.ro_tmp_4812_1.tif</div></div>
+          <span class="chip" style="background:color-mix(in srgb,${tmpTone} 14%,transparent); color:${tmpTone}; border:0;">${tmpStatus}</span>
+        </div>
+        <div class="panel" style="padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px;">
+          <div style="min-width:0;"><div style="color:var(--muted);">Target Deliverable</div><div style="font-family:var(--mono); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${ds.stem}_COG.tif</div></div>
+          <span class="chip" style="background:color-mix(in srgb,${outTone} 14%,transparent); color:${outTone}; border:0;">${outStatus}</span>
+        </div>
+      `;
+    }
+
+    function renderStageVisual(stepIdx, subT, ds, surfId, haltedFault) {
+      const el = document.getElementById('stage-visual');
+      if (stepIdx === 0) {
+        const items = [
+          { k: 'realpath() != target', ok: !(haltedFault && haltedFault.id === 'symlink'), done: subT > 0.2 },
+          { k: 'samefile() symlink guard', ok: !(haltedFault && haltedFault.id === 'symlink'), done: subT > 0.4 },
+          { k: 'Exclude *_COG / temps', ok: true, done: subT > 0.6 },
+          { k: 'Collision policy: _2 rename', ok: true, done: subT > 0.78 },
+        ];
+        el.innerHTML = `<strong style="color:var(--muted);">Canonical Path &amp; Collision Sweep</strong><div class="tile-grid-2">${items.map(it => {
+          const bd = !it.done ? 'var(--rule)' : (it.ok ? 'var(--border)' : 'var(--err)');
+          const txt = !it.done ? 'SCAN' : (it.ok ? 'PASS' : 'BLOCKED');
+          const col = !it.done ? 'var(--muted)' : (it.ok ? 'var(--ok)' : 'var(--err)');
+          return `<div style="padding:9px 10px; border-radius:10px; background:var(--surface); border:1px solid ${bd}; display:flex; justify-content:space-between; opacity:${it.done ? 1 : 0.6};"><span style="font-family:var(--mono);">${it.k}</span><strong style="color:${col};">${txt}</strong></div>`;
+        }).join('')}</div>`;
+      } else if (stepIdx === 1) {
+        const surf = SURFACES.find(s => s.id === surfId);
+        el.innerHTML = `<strong style="color:var(--muted);">Live Isolation Handshake</strong><div style="display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; text-align:center; align-items:center;">
+          <div style="padding:10px; border-radius:10px; background:var(--surface); border:1px solid var(--border);"><strong>${surf.zoneA}</strong><div style="color:var(--muted); margin-top:2px;">Caller Surface</div></div>
+          <div style="padding:10px; border-radius:10px; font-family:var(--mono); font-weight:650; background:color-mix(in srgb,var(--mark) 12%,var(--surface)); border:1px solid color-mix(in srgb,var(--mark) 40%,var(--border)); color:var(--mark);">${surf.zoneB}</div>
+          <div style="padding:10px; border-radius:10px; background:var(--surface); border:1px solid var(--border);"><strong>${surf.zoneC}</strong><div style="color:var(--muted); margin-top:2px;">Isolated Execution</div></div>
+        </div>`;
+      } else if (stepIdx === 2) {
+        const scanned = Math.min(32, Math.round(subT * 32));
+        const cells = Array.from({ length: 32 }, (_, i) => {
+          const bg = i === scanned - 1 ? 'var(--mod-red)' : (i < scanned ? 'color-mix(in srgb, var(--c2) 60%, var(--surface))' : 'var(--surface)');
+          return `<div class="tile-cell" style="background:${bg};"></div>`;
+        }).join('');
+        el.innerHTML = `<div style="display:flex; justify-content:space-between;"><strong style="color:var(--muted);">4th-Band Block Scanner &amp; Codec Router</strong><strong style="font-family:var(--mono); color:var(--c2);">${scanned} / 32 blocks</strong></div><div class="tile-grid-8">${cells}</div><div style="display:flex; flex-wrap:wrap; gap:8px;"><span class="chip" style="border-color:var(--mark); color:var(--mark);">Codec: ${ds.codec}</span><span class="chip">Predictor: ${ds.predictor}</span></div>`;
+      } else if (stepIdx === 3) {
+        const cancelled = haltedFault && haltedFault.id === 'cancel';
+        const encoded = cancelled ? 22 : Math.min(50, Math.round(subT * 50));
+        const tilesHtml = Array.from({ length: 50 }, (_, i) => {
+          const bg = cancelled && i >= 20 && i < 24 ? 'var(--err)' : (!cancelled && i === encoded - 1 ? 'var(--mod-red)' : (i < encoded ? 'color-mix(in srgb, var(--ok) 72%, var(--surface))' : 'var(--surface)'));
+          return `<div class="tile-cell" style="background:${bg};"></div>`;
+        }).join('');
+        const ovDone = Math.round(subT * ds.overviews.length);
+        el.innerHTML = `<div style="display:flex; justify-content:space-between;"><strong style="color:var(--muted);">Live 50-Tile COG Encoder Matrix</strong><strong style="font-family:var(--mono); color:${cancelled ? 'var(--err)' : 'var(--mark)'};">${cancelled ? 'Aborted at 22/50 tiles' : `${encoded}/50 tiles · ${ds.throughput}`}</strong></div><div class="tile-grid-10">${tilesHtml}</div><div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;"><span style="color:var(--muted);">Overviews:</span>${ds.overviews.map((ov, i) => `<span class="code-chip" style="${i < ovDone && !cancelled ? 'border-color:var(--mark); font-weight:700;' : 'opacity:0.5;'}">${ov}</span>`).join('')}</div>`;
+      } else if (stepIdx === 4) {
+        const failed = haltedFault && haltedFault.id === 'drift';
+        const checks = ['Dimensions', 'Band Count', 'Data Type', 'CRS osr.IsSame', 'Geotransform', 'Per-Band NoData', 'Internal Mask'];
+        const doneCount = Math.min(7, Math.ceil(subT * 7));
+        el.innerHTML = `<strong style="color:var(--muted);">7-Point Verification Gate (<code class="code-chip">verify.compare()</code>)</strong><div class="tile-grid-4">${checks.map((name, idx) => {
+          const checked = idx < doneCount;
+          const isFail = failed && idx === 5 && checked;
+          const col = !checked ? 'var(--muted)' : (isFail ? 'var(--err)' : 'var(--ok)');
+          return `<div style="padding:8px; border-radius:10px; background:var(--surface); border:1px solid ${isFail ? 'var(--err)' : 'var(--border)'};"><div style="font-weight:550; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${name}</div><strong style="color:${col};">${!checked ? 'WAIT' : (isFail ? 'FAIL' : 'PASS')}</strong></div>`;
+        }).join('')}</div>`;
+      } else {
+        const kept = haltedFault && haltedFault.id === 'sizeguard';
+        el.innerHTML = `<div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;"><div><div style="color:var(--muted);">Atomic Delivery</div><div style="font-size:18px; font-weight:700; color:${kept ? 'var(--warn)' : 'var(--ok)'};">${kept ? 'Original Kept (--keep-smaller)' : ds.afterLabel}</div></div><span class="code-chip">Sidecars cleaned: .aux.xml, .ovr, .msk</span></div><div><div style="display:flex; justify-content:space-between;"><span>Before</span><strong>${ds.beforeLabel}</strong></div><div class="bar-wrap" style="border-radius:999px; margin:4px 0 8px;"><div style="width:100%;height:100%;background:var(--muted);opacity:0.4;"></div></div><div style="display:flex; justify-content:space-between;"><span>After</span><strong style="color:${kept ? 'var(--warn)' : 'var(--ok)'};">${kept ? ds.beforeLabel : ds.afterLabel}</strong></div><div class="bar-wrap" style="border-radius:999px; margin-top:4px;"><div style="width:${kept ? 100 : ds.afterPct}%;height:100%;background:${kept ? 'var(--warn)' : 'var(--ok)'};"></div></div></div>`;
+      }
+    }
+
+    function formatLogLine(line) {
+      const esc = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      if (esc.includes('[FAIL]') || esc.includes('[BLOCKED]') || esc.includes('[ABORT]') || esc.includes('[CANCEL]')) return `<div style="color:var(--err);">${esc}</div>`;
+      if (esc.includes('[PASS]') || esc.startsWith('R|') || esc.startsWith('D|') || esc.includes('[REPLACE]')) return `<div style="color:var(--ok);">${esc}</div>`;
+      if (esc.includes('[SKIP]') || esc.includes('--keep-smaller')) return `<div style="color:var(--warn);">${esc}</div>`;
+      if (esc.startsWith('POST ') || esc.startsWith('F|') || esc.startsWith('S|') || esc.startsWith('P|')) return `<div style="color:var(--c2);">${esc}</div>`;
+      return `<div>${esc}</div>`;
+    }
+
+    function renderWorkspace() {
+      const ds = DATASETS.find(d => d.id === state.datasetId);
+      const stepIdx = currentStepIdx();
+      const subT = currentSubT();
+      const st = STATIONS[stepIdx];
+      const halted = isHaltedAt(stepIdx) && subT > 0.55;
+      const haltedFault = halted ? FAULTS.find(x => x.id === state.faultId) : null;
+      const content = getStepContent(stepIdx, subT, ds, state.surfaceId);
+
+      const badge = document.getElementById('st-badge');
+      const badgeColor = haltedFault ? 'var(--err)' : 'var(--mark)';
+      badge.textContent = haltedFault ? `Stage ${st.num} · Safety Guard Triggered` : `Stage ${st.num} · ${st.name}`;
+      badge.style.background = `color-mix(in srgb, ${badgeColor} 15%, transparent)`;
+      badge.style.color = badgeColor;
+      badge.style.border = '0';
+
+      document.getElementById('st-module').textContent = content.module;
+      document.getElementById('st-title').textContent = content.title;
+      document.getElementById('st-desc').textContent = content.desc;
+      renderStageVisual(stepIdx, subT, ds, state.surfaceId, haltedFault);
+
+      const gBox = document.getElementById('st-guarantee-box');
+      const gIcon = document.getElementById('st-guarantee-icon');
+      const gTone = haltedFault ? 'var(--warn)' : 'var(--ok)';
+      gBox.style.background = `color-mix(in srgb, ${gTone} 10%, var(--surface-2))`;
+      gBox.style.borderColor = `color-mix(in srgb, ${gTone} 35%, var(--border))`;
+      gIcon.style.color = gTone;
+      gIcon.textContent = haltedFault ? '!' : '✓';
+      document.getElementById('st-guarantee').textContent = content.guarantee;
+
+      document.getElementById('log-cur').className = state.logMode === 'cur' ? 'nav-link on' : 'nav-link';
+      document.getElementById('log-cum').className = state.logMode === 'cum' ? 'nav-link on' : 'nav-link';
+
+      let allLines = [];
+      if (state.logMode === 'cur') allLines = content.lines;
+      else {
+        for (let i = 0; i <= stepIdx; i++) {
+          allLines.push(`--- Stage ${STATIONS[i].num}: ${STATIONS[i].name} ---`);
+          allLines.push(...getStepContent(i, i === stepIdx ? subT : 1, ds, state.surfaceId).lines);
+        }
+      }
+      const con = document.getElementById('wire-console');
+      con.innerHTML = allLines.map(formatLogLine).join('');
+      if (state.logMode === 'cum') con.scrollTop = con.scrollHeight;
+
+      document.getElementById('bench-card').innerHTML = `<div style="display:flex; justify-content:space-between; gap:8px;"><strong>${ds.short}</strong><strong style="font-family:var(--mono); color:var(--mark);">${ds.codec}</strong></div><div style="font-family:var(--mono); color:var(--muted);">${ds.dims}</div><div style="padding:10px; border-radius:10px; background:var(--surface-2); border:1px solid var(--rule); color:var(--text-2);">${ds.verifyNote}</div>`;
+    }
+
+    function renderParity() {
+      const yes = `<span class="chk-ok">✓</span>`;
+      const no = `<span class="chk-no">—</span>`;
+      document.getElementById('parity-body').innerHTML = PARITY.map(r => `<tr><td style="font-weight:550;">${r.cap}</td><td style="text-align:center;">${r.d ? yes : no}</td><td style="text-align:center;">${r.c ? yes : no}</td><td style="text-align:center;">${r.q ? yes : no}</td><td style="text-align:center;">${r.r ? yes : no}</td></tr>`).join('');
+    }
+
+    function renderDynamic() { renderHeroFrame(); renderFsStrip(); renderWorkspace(); }
+    function renderFull() { renderStaticShell(); renderDynamic(); }
+
+    function tick(ts) {
+      if (!state.playing) return;
+      if (!state.lastTs) state.lastTs = ts;
+      const dt = Math.min(0.08, (ts - state.lastTs) / 1000);
+      state.lastTs = ts;
+      const cap = maxSimPos();
+      state.simPos = Math.min(cap, state.simPos + dt * 0.52 * state.speed);
+      renderHeroFrame();
+      if (ts - state.lastFullDraw > 110 || state.simPos >= cap) {
+        state.lastFullDraw = ts;
+        renderFsStrip();
+        renderWorkspace();
+      }
+      if (state.simPos >= cap) { stopPlay(); renderDynamic(); return; }
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    function stopPlay() {
+      state.playing = false;
+      if (state.rafId) { cancelAnimationFrame(state.rafId); state.rafId = null; }
+      state.lastTs = 0;
+      document.getElementById('btn-play').textContent = 'Run Simulation';
+    }
+
+    function startPlay() {
+      const cap = maxSimPos();
+      if (state.simPos >= cap - 0.05) state.simPos = 0;
+      state.playing = true; state.lastTs = 0;
+      document.getElementById('btn-play').textContent = 'Pause';
+      state.rafId = requestAnimationFrame(tick);
+    }
+
+    document.getElementById('mode-happy').addEventListener('click', () => { state.faultMode = false; stopPlay(); renderFull(); });
+    document.getElementById('mode-fault').addEventListener('click', () => {
+      state.faultMode = true;
+      const f = FAULTS.find(x => x.id === state.faultId);
+      if (f) state.simPos = f.triggerStep + 0.85;
+      stopPlay(); renderFull();
+    });
+    document.getElementById('btn-prev').addEventListener('click', () => { stopPlay(); state.simPos = Math.max(0, currentStepIdx() - 1) + 0.85; renderDynamic(); });
+    document.getElementById('btn-next').addEventListener('click', () => { stopPlay(); state.simPos = Math.min(maxSimPos(), Math.min(5, currentStepIdx() + 1) + 0.85); renderDynamic(); });
+    document.getElementById('btn-reset').addEventListener('click', () => { stopPlay(); state.simPos = 0.25; renderDynamic(); });
+    document.getElementById('btn-play').addEventListener('click', () => { if (state.playing) { stopPlay(); renderDynamic(); } else startPlay(); });
+    document.getElementById('btn-speed').addEventListener('click', () => { state.speed = state.speed === 1 ? 2 : 1; document.getElementById('btn-speed').textContent = `${state.speed}x`; });
+    document.getElementById('log-cur').addEventListener('click', () => { state.logMode = 'cur'; renderWorkspace(); });
+    document.getElementById('log-cum').addEventListener('click', () => { state.logMode = 'cum'; renderWorkspace(); });
+    document.getElementById('copy-log-btn').addEventListener('click', () => {
+      const txt = document.getElementById('wire-console').innerText;
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt);
+      const b = document.getElementById('copy-log-btn'); b.textContent = 'Copied!'; setTimeout(() => { b.textContent = 'Copy'; }, 1200);
+    });
+
+    function applyTheme(t) {
+      document.documentElement.setAttribute('data-theme', t);
+      try { localStorage.setItem('ro-gh-theme', t); } catch (e) {}
+      renderFull();
+    }
+    document.getElementById('theme-btn').addEventListener('click', () => {
+      const cur = document.documentElement.getAttribute('data-theme') || 'light';
+      applyTheme(cur === 'dark' ? 'light' : 'dark');
+    });
+
+    (function init() {
+      let saved = null;
+      try { saved = localStorage.getItem('ro-gh-theme'); } catch (e) {}
+      const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', saved || (sysDark ? 'dark' : 'light'));
+      renderParity();
+      renderFull();
+    })();
+  </script>
+</body>
+</html>
