@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://mustafamohammedain.github.io/raster_optimizer/">Live showcase</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="qgis/README.md">QGIS plugin</a> ·
   <a href="docs/cli.md">Command line</a> ·
@@ -276,7 +277,9 @@ Bug reports and ideas are welcome: see [Contributing](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE) © 2026 Mustafa Mohammedain.
+[GNU GPLv3](LICENSE) (`GPL-3.0-or-later`) © 2026 Mustafa Mohammedain.
+
+Raster Optimizer is free and open-source software: anyone may use, inspect, and modify it under the GNU General Public License v3.0 or later, provided derivative works remain open-source under the same license with attribution. Organizations wishing to embed Raster Optimizer in proprietary or closed-source software may contact the author via [GitHub](https://github.com/MustafaMohammedain/Raster_Optimizer/issues) for a commercial license.
 
 The bundled fonts, Outfit and Geist Mono, are under the SIL Open Font License 1.1; see
 [third-party notices](THIRD_PARTY_NOTICES.md). The UI screenshots use synthetic rasters generated

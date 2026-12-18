@@ -26,4 +26,4 @@ Create **Cloud Optimized GeoTIFFs (COGs)**, compress GeoTIFFs with **Auto-route*
 
 ## License
 
-MIT © 2026 Mustafa Mohammedain.
+GNU GPLv3 (`GPL-3.0-or-later`) © 2026 Mustafa Mohammedain.

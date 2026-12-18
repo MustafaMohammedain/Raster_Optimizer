@@ -5,7 +5,7 @@
   "description": "Create Cloud Optimized GeoTIFFs (COGs), compress GeoTIFFs with Auto-route, LERC/LERC_ZSTD, and exact codec/predictor controls, inspect COG structure, and benchmark codecs.",
   "author": "Mustafa Mohammedain",
   "homepage": "https://github.com/MustafaMohammedain/raster_optimizer",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "abi": 1,
   "runtime": "process",
   "python": {

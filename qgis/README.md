@@ -155,5 +155,5 @@ C:\OSGeo4W\bin\python-qgis.bat qgis\tests\test_plugin_in_qgis.py <folder>
 
 ## License
 
-MIT, like the desktop app (compatible with the GPLv2-or-later requirement of the QGIS plugin
-repository). The zip includes the `LICENSE` file.
+GNU GPLv3 (`GPL-3.0-or-later`), matching the desktop app and the GPLv2-or-later requirement of the QGIS plugin
+repository. The zip includes the `LICENSE` file.

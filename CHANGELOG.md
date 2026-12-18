@@ -29,6 +29,7 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **Sparse tiles and the resampling method** for a new pixel size: `sparse_tiles` and `pixel_resampling`, in all Optimize and Compress tools and active-layer commands.
 
 ### Documentation & tests
+- **License upgrade & GitHub Pages showcase:** upgraded the project license from MIT to **GNU GPL-3.0-or-later** (`GPL-3.0-or-later`, with commercial licensing available) across the desktop app, QGIS plugin, and RustGIS plugin; added the self-contained interactive v1.0.6 GitHub Pages showcase (`docs/index.html`) and Pages deployment workflow.
 - New `docs/parity.md`: what each front-end (desktop, CLI, QGIS, RustGIS) offers, the defaults that still differ, and what is left (clip in RustGIS).
 - New `tests/test_cross_engine.py`: the same rasters through the GDAL engine and the rasterio engine must give the same codec and sizes within 2 percent (5 percent for DEFLATE, which depends on each build's zlib). New `tests/test_fourth_band.py`. The QGIS test now finds OSGeo4W's Processing plugin, and checks the new options, Inspect, the Codec Advisor and the workspace (47 checks).
 

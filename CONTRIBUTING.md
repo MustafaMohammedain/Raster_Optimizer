@@ -41,4 +41,4 @@ the problem is ideal.
 - Interface text: plain words, sentence case. Name things the way a GIS user would, and keep the
   same name for the same thing everywhere.
 
-By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE).
+By contributing, you agree that your contribution is licensed under the [GNU General Public License v3.0 or later](LICENSE).
