@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://mustafamohammedain.github.io/raster_optimizer/">Live showcase</a> ·
+  <a href="https://mustafamohammedain.github.io/Raster_Optimizer/">Live showcase</a> ·
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="qgis/README.md">QGIS plugin</a> ·
   <a href="docs/cli.md">Command line</a> ·
