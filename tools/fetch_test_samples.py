@@ -3,6 +3,7 @@
     python tools/fetch_test_samples.py --list
     python tools/fetch_test_samples.py
     python tools/fetch_test_samples.py --only drone_ortho,usgs_dem
+    python tools/fetch_test_samples.py --tier uav --print-hashes
 
 Uses only the Python standard library so test rasters stay out of Git and can be
 fetched reproducibly with SHA-256 verification into a gitignored folder.
@@ -140,9 +141,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--tier",
-        choices=("all", "standard", "ultra"),
+        choices=("all", "standard", "ultra", "uav", "mosaic"),
         default="all",
-        help="Filter by sample tier: standard, ultra, or all (default: all).",
+        help="Filter by sample tier: standard, ultra, uav, mosaic, or all (default: all).",
     )
     parser.add_argument(
         "--only",

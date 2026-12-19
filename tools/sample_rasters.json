@@ -144,32 +144,32 @@
       "purpose": "10012x10012 (1.0 m/px, 100.2 MP, EPSG:26916) 1-band Float32 LZW LiDAR DEM (57.4% valid terrain 75-141 m, 42.7% NoData -999999); high-res DEM compression and predictor benchmark."
     },
     {
-      "id": "nlcd_conus_30m",
-      "tier": "ultra",
-      "filename": "nlcd_2021_conus_30m_palette.tif",
-      "category": "Full Continental US 30 m land cover (16.83 GP, 1.64 GB LZW palette)",
-      "url": "https://github.com/opengeos/datasets/releases/download/raster/nlcd_2021_land_cover_30m.tif",
-      "approx_mb": 1636.1,
-      "size_bytes": 1636130488,
-      "sha256": "c5f82962eaa547f2ab5f56d0ceabd1241815bf958172a155046e24c1fe46010c",
-      "license": "Public Domain (USGS / MRLC) / MIT (opengeos/datasets)",
-      "attribution": "USGS / MRLC NLCD 2021 via opengeos/datasets",
-      "source_url": "https://www.mrlc.gov/",
-      "purpose": "161190x104424 (16.83 gigapixels, 16.83 GB raw, 30 m/px, Albers Equal Area) 1-band UInt8 palette GeoTIFF (LZW); gigabyte-scale whole-CONUS lossless DEFLATE COG benchmark."
+      "id": "uav_blueberry_dsm_5cm",
+      "tier": "uav",
+      "filename": "uav_dlr_blueberry_hill_5cm_dsm.tif",
+      "category": "UAV photogrammetry DSM, 5 cm, Float32, NoData -32767, uncompressed and stripped as distributed (Blueberry Hill, Aklavik NWT, 36331 x 19910 px, EPSG:32608)",
+      "url": "https://zenodo.org/records/14283656/files/20220924_DJI_Mini2_UndercoverEisAgenten_Orthomosaic_Blueberry_Hill_Aklavik_5cm.tif?download=1",
+      "approx_mb": 2893.6,
+      "size_bytes": 2893560607,
+      "sha256": "ed08409689d75f5286a5b4a23016c3dc9719ddfddacb383f417c9e81276790a1",
+      "license": "CC BY 4.0",
+      "attribution": "German Aerospace Center (DLR) et al., UndercoverEisAgenten project, Zenodo record 14283656",
+      "source_url": "https://zenodo.org/records/14283656",
+      "purpose": "Large high-resolution UAV DSM for the LERC max-error study and the README headline; distributed uncompressed (723 MP x 4 bytes). Publisher file names on Zenodo record 14283656 are swapped: the file named 'Orthomosaic' holds this DSM, and 'DigitalSurfaceModel' holds the RGB ortho."
     },
     {
-      "id": "usgs_dem_1m_co",
-      "tier": "ultra",
-      "filename": "usgs_3dep_1m_colorado_noncog_dem_f32.tif",
-      "category": "1-meter LiDAR Float32 DEM (100.2 MP, 99.2% valid, legacy LZW COG missing LAYOUT=COG)",
-      "url": "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CO_SoPlatteRiver_Lot2a_2013/TIFF/USGS_one_meter_x48y446_CO_SoPlatteRiver_Lot2a_2013.tif",
-      "approx_mb": 399.5,
-      "size_bytes": 399502070,
-      "sha256": "8eb1bbc1f1fb67346e57beed1b727b3976db80a0e7b50beaae64e5cbf9fbe8ef",
-      "license": "Public Domain (U.S. Geological Survey)",
-      "attribution": "USGS 3D Elevation Program (3DEP 1m LiDAR, CO_SoPlatteRiver_Lot2a_2013)",
-      "source_url": "https://www.usgs.gov/3d-elevation-program",
-      "purpose": "10012x10012 (1.0 m/px, 100.2 MP, EPSG:26913) 1-band Float32 legacy LZW COG (no predictor, missing LAYOUT=COG header) LiDAR DEM (99.2% valid Rocky Mountain foothills, 1526-1886 m); high-impact legacy LZW to bit-exact ZSTD pred 3 COG benchmark."
+      "id": "uav_blueberry_ortho_5cm",
+      "tier": "uav",
+      "filename": "uav_dlr_blueberry_hill_5cm_ortho.tif",
+      "category": "UAV RGB orthomosaic, 5 cm, 3-band Byte, no alpha or NoData, uncompressed and stripped as distributed (Blueberry Hill, Aklavik NWT, 36331 x 19910 px, EPSG:32608)",
+      "url": "https://zenodo.org/records/14283656/files/20220924_DJI_Mini2_UndercoverEisAgenten_DigitalSurfaceModel_Blueberry_Hill_Aklavik_5cm.tif?download=1",
+      "approx_mb": 2170.2,
+      "size_bytes": 2170210517,
+      "sha256": "6c355af3d35fdcec7c67c16be2499d8dda1a18a198435726be99a2d7cfa68a76",
+      "license": "CC BY 4.0",
+      "attribution": "German Aerospace Center (DLR) et al., UndercoverEisAgenten project, Zenodo record 14283656",
+      "source_url": "https://zenodo.org/records/14283656",
+      "purpose": "Honest raw-ortho benchmark: distributed uncompressed (723 MP x 3 bytes), no tiles, no overviews. Publisher file names on Zenodo record 14283656 are swapped: the file named 'Orthomosaic' holds this DSM, and 'DigitalSurfaceModel' holds the RGB ortho."
     }
   ]
 }
