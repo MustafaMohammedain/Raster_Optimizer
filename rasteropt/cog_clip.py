@@ -4,6 +4,8 @@
 Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.worker``."""
 import os
 import tempfile
+import time
+import uuid
 
 from .cog_base import LOSSY, COGError
 
@@ -191,6 +193,46 @@ class ClipMixin:
                 nd = int(nd)
             opts['dstNodata'] = nd
             outside = 'NoData = {}'.format(nd)
+            # Fast path: crop once to an uncompressed tiled temp file, then write NoData outside
+            # the polygons in place - no warp. Same grid, same pixels except where a pixel centre
+            # lies exactly on the clip line (20 of 214 million in the test below).
+            # The fast path needs: no new pixel size, no black-border mask, a north-up grid, the same
+            # NoData, all-touched off. A clip layer in another CRS is copied into the raster's CRS first.
+            why = []
+            if resample:
+                why.append('a new pixel size is set')
+            if mask_black:
+                why.append('the black-border mask is on')
+            if clip['all_touched']:
+                why.append('"all touched" is on')
+            if gt[2] or gt[4] or px <= 0 or py <= 0:
+                why.append('the raster grid is rotated or not north-up')
+            if not (src_nd is None or src_nd == nd or (src_nd != src_nd and nd != nd)):
+                why.append('the output NoData ({}) differs from the source NoData ({})'.format(nd, src_nd))
+            if os.environ.get('RASTEROPT_FAST_CLIP', '1') == '0':
+                why.append('RASTEROPT_FAST_CLIP=0')
+            if not why:
+                vec_path, vec_layer, vec_where, vec_tmp = path, layer_name, clip['where'], None
+                if ct is not None:
+                    t_v = time.time()
+                    vec_tmp = self._vector_in_raster_crs(path, layer_name, clip['where'], r_srs)
+                    if vec_tmp is None:
+                        why.append('the clip layer could not be copied into the raster CRS')
+                    else:
+                        vec_path, vec_layer, vec_where = vec_tmp, 'clip', None
+                        feedback.pushInfo('  Clip CRS  : clip layer copied into the raster CRS ({})'.format(
+                            self._fmt_time(time.time() - t_v)))
+                if not why:
+                    try:
+                        done = self._crop_and_mask(src_ds, vec_path, vec_layer, vec_where, (c0, r0, c1, r1), nd,
+                                                   output_folder, feedback, n_poly, layer_label=layer_name)
+                    finally:
+                        if vec_tmp:
+                            gdal.Unlink(vec_tmp)
+                    if done is not None:
+                        return done
+                    why.append('the fast clip did not finish (see above)')
+            feedback.pushInfo('  Clip way  : standard warp, because ' + '; '.join(why))
 
         res_txt = (', resample -> {:g} ({})'.format(resample['pixel_size'], resample['note'])
                    if resample else '')
@@ -210,21 +252,29 @@ class ClipMixin:
                    else ['COMPRESS=LZW'])
         opts = dict(opts, format='GTiff', resampleAlg=resample_alg, creationOptions=tmp_co,
                     warpOptions=list(warp_opts) + ['NUM_THREADS={}'.format(thread_val)],
-                    warpMemoryLimit=int(max(64, min(1024, (getattr(self, '_avail_mb', None)
-                                                           or 2048) * 0.1))),
+                    warpMemoryLimit=self._warp_memory_mb(),
                     multithread=(thread_val != '1'),
                     callback=self._progress_cb, callback_data=feedback)
         feedback.pushInfo('  ' + intro)
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(tmp_path)        # let GDAL create it fresh
+        retiled, warp_src, vrt = None, src_ds, None
         try:
-            out = gdal.Warp(tmp_path, src_ds, options=gdal.WarpOptions(**opts))
+            retiled = self._retile_for_warp(src_ds, opts, tmp_co, output_folder, feedback)
+            if retiled is not None:
+                warp_src, vrt = self._on_source_grid(src_ds, retiled)
+            out = gdal.Warp(tmp_path, warp_src, options=gdal.WarpOptions(**opts))
         except Exception as exc:
             out = None
             err = exc
         else:
             err = None if out is not None else 'gdal.Warp returned nothing'
+        warp_src = None
+        if vrt:
+            gdal.Unlink(vrt)
+        if retiled is not None:
+            self._remove_all([retiled], None)
         if err is not None or feedback.isCanceled():
             self._remove_all([tmp_path], None)
             if feedback.isCanceled():
@@ -232,4 +282,274 @@ class ClipMixin:
             raise COGError('{} failed: {}'.format(what, err))
         feedback.pushInfo('  {:<10}: -> {}x{} px, {} bands'.format(
             what, out.RasterXSize, out.RasterYSize, out.RasterCount))
+        return out, tmp_path
+
+    def _warp_memory_mb(self):
+        """Warp chunk memory: 10% of the free RAM, 64-1024 MB (RASTEROPT_WARP_MEM_MB for tests)."""
+        try:
+            return int(os.environ['RASTEROPT_WARP_MEM_MB'])
+        except (KeyError, ValueError):
+            return int(max(64, min(1024, (getattr(self, '_avail_mb', None) or 2048) * 0.1)))
+
+    # Sources whose blocks span (nearly) the whole width - strips, as many LiDAR and
+    # Metashape exports are - are re-tiled first. gdal.Warp works in rectangular chunks
+    # and decodes every strip again for each chunk across the raster; above ~1 GB the
+    # block cache cannot hold them between chunks. Measured on a 16004 x 16004 Float32
+    # LZW raster in 1-row strips, clipped to a polygon with a small cache: warp
+    # directly 33.7 s, crop to tiles then warp 14.4 s, identical pixels.
+    RETILE_MIN_RAW_MB = 1024
+    RETILE_MIN_BLOCK_W = 2048
+
+    def _retile_for_warp(self, src_ds, opts, tmp_co, output_folder, feedback):
+        """Copy the part of a strip-organized source the warp needs into a tiled temp
+        GTiff, read once from top to bottom. Returns its path, or None when not needed."""
+        w, h = src_ds.RasterXSize, src_ds.RasterYSize
+        b1 = src_ds.GetRasterBand(1)
+        bx, _by = b1.GetBlockSize()
+        raw_mb = w * h * src_ds.RasterCount * max(1, gdal.GetDataTypeSize(b1.DataType) // 8) / 1048576.0
+        try:                                           # tests and tuning can lower the size limit
+            min_mb = float(os.environ.get('RASTEROPT_RETILE_MIN_MB', self.RETILE_MIN_RAW_MB))
+        except ValueError:
+            min_mb = self.RETILE_MIN_RAW_MB
+        if raw_mb < min_mb or bx < min(w, self.RETILE_MIN_BLOCK_W):
+            return None
+        win = [0, 0, w, h]
+        gt = src_ds.GetGeoTransform(can_return_null=True)
+        bounds = opts.get('outputBounds')
+        if bounds and gt and not (gt[2] or gt[4]) and gt[1] > 0 and gt[5] < 0:
+            import math
+            pad = 4                                     # neighbours for bilinear / cubic resampling
+            c0 = max(0, int(math.floor((bounds[0] - gt[0]) / gt[1])) - pad)
+            c1 = min(w, int(math.ceil((bounds[2] - gt[0]) / gt[1])) + pad)
+            r0 = max(0, int(math.floor((gt[3] - bounds[3]) / -gt[5])) - pad)
+            r1 = min(h, int(math.ceil((gt[3] - bounds[1]) / -gt[5])) + pad)
+            if c1 > c0 and r1 > r0:
+                win = [c0, r0, c1 - c0, r1 - r0]
+        feedback.pushInfo('  Re-tiling : source is stored in {}-px-wide blocks; copying {}x{} px to temporary '
+                          'tiles first (much faster clipping)...'.format(bx, win[2], win[3]))
+        fd, path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
+        os.close(fd)
+        os.remove(path)
+        try:
+            with self._threaded_reads():
+                ds = gdal.Translate(path, src_ds, options=gdal.TranslateOptions(
+                    format='GTiff', srcWin=win, creationOptions=list(tmp_co),
+                    callback=self._progress_cb, callback_data=feedback))
+            ok = ds is not None
+            ds = None
+        except Exception:
+            ok = False
+        if not ok or feedback.isCanceled():
+            self._remove_all([path], None)
+            if feedback.isCanceled():
+                raise COGError('Cancelled by user while re-tiling the source.')
+            feedback.pushInfo('  Re-tiling : failed - clipping straight from the source instead')
+            return None
+        return path
+
+    @staticmethod
+    def _on_source_grid(src_ds, retiled):
+        """The re-tiled window placed back on the source's exact pixel grid (an in-memory VRT),
+        so the warp sees the same origin and the clip line falls on the same pixels."""
+        gt = src_ds.GetGeoTransform(can_return_null=True)
+        if not gt or gt[2] or gt[4]:
+            return gdal.Open(retiled), None
+        vrt = '/vsimem/ro_retile_{}_{}.vrt'.format(os.getpid(), id(src_ds))
+        w, h = src_ds.RasterXSize, src_ds.RasterYSize
+        ds = gdal.BuildVRT(vrt, [retiled], options=gdal.BuildVRTOptions(
+            outputBounds=(gt[0], gt[3] + h * gt[5], gt[0] + w * gt[1], gt[3]), xRes=gt[1], yRes=-gt[5]))
+        if ds is None:
+            return gdal.Open(retiled), None
+        return ds, vrt
+
+    @staticmethod
+    def _threaded_reads():
+        """Decode source blocks on all cores (GDAL_NUM_THREADS) for this thread only."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def ctx():
+            setter = getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)
+            setter('GDAL_NUM_THREADS', 'ALL_CPUS')
+            try:
+                yield
+            finally:
+                setter('GDAL_NUM_THREADS', None)
+        return ctx()
+
+    # Measured on a 16004 x 16004 Float32 LZW strip raster, irregular polygon, 2 cores, warm cache:
+    #   re-tile + warp (previous)          16.0 s
+    #   crop to uncompressed tiles + mask   4.6 s  (crop 3.7 s, mask 1.0 s)
+    # Masking compressed tiles in place took 10.9 s, so the temp file is uncompressed: it needs
+    # the window's raw size on disk (12.8 GB for a 57721 x 55342 Float32 DSM) and is skipped
+    # when the drive is short of that.
+    @staticmethod
+    def _mask_outside(out, path, layer, where, nodata):
+        """Set every pixel whose centre lies outside the clip polygons to NoData, like
+        gdal.Rasterize(inverse=True) over the whole raster, but window by window: windows
+        whose pixel centres are all inside are not touched, windows all outside are filled
+        without being read, and only windows the clip line crosses are rasterized.
+        Returns (crossed, outside, inside) window counts, or None if it fell back to one
+        whole-raster rasterize."""
+        nb = out.RasterCount
+        vds = gdal.OpenEx(path, gdal.OF_VECTOR)
+        lyr = vds.GetLayerByName(layer) if vds is not None else None
+        ropts = dict(burnValues=[nodata] * nb, bands=list(range(1, nb + 1)), inverse=True, layers=[layer])
+        if where:
+            ropts['where'] = where
+        whole = None
+        if lyr is not None:
+            if where:
+                lyr.SetAttributeFilter(where)
+            for feat in lyr:
+                g = feat.GetGeometryRef()
+                if g is not None:
+                    g = g.Clone()
+                    whole = g if whole is None else whole.Union(g)
+            lyr.ResetReading()
+        try:
+            win = max(256, int(os.environ.get('RASTEROPT_MASK_WIN', '1024')))
+        except ValueError:
+            win = 1024
+        gt = out.GetGeoTransform()
+        wkt = out.GetProjection()
+        if whole is None or whole.IsEmpty() or gt[2] or gt[4]:
+            if gdal.Rasterize(out, path, options=gdal.RasterizeOptions(**ropts)) is None:
+                raise RuntimeError('masking returned nothing')
+            return None
+        from osgeo import ogr
+        w, h = out.RasterXSize, out.RasterYSize
+        dtype = out.GetRasterBand(1).DataType
+        mem = gdal.GetDriverByName('MEM')
+        fills = {}
+        crossed = outside = inside = 0
+        for y0 in range(0, h, win):
+            wh = min(win, h - y0)
+            for x0 in range(0, w, win):
+                ww = min(win, w - x0)
+                # the window's full pixel area: "inside" then means every pixel centre is at least
+                # half a pixel from the clip line, so no centre lies on it
+                xa, xb = gt[0] + x0 * gt[1], gt[0] + (x0 + ww) * gt[1]
+                ya, yb = gt[3] + y0 * gt[5], gt[3] + (y0 + wh) * gt[5]
+                ring = ogr.Geometry(ogr.wkbLinearRing)
+                for px_, py_ in ((xa, ya), (xb, ya), (xb, yb), (xa, yb), (xa, ya)):
+                    ring.AddPoint_2D(px_, py_)
+                rect = ogr.Geometry(ogr.wkbPolygon)
+                rect.AddGeometry(ring)
+                if whole.Contains(rect):
+                    inside += 1
+                    continue
+                # all outside: tested on the pixel centres, so a window that only touches the line counts
+                cx = ogr.Geometry(ogr.wkbLinearRing)
+                for px_, py_ in ((xa + gt[1] / 2, ya + gt[5] / 2), (xb - gt[1] / 2, ya + gt[5] / 2),
+                                 (xb - gt[1] / 2, yb - gt[5] / 2), (xa + gt[1] / 2, yb - gt[5] / 2),
+                                 (xa + gt[1] / 2, ya + gt[5] / 2)):
+                    cx.AddPoint_2D(px_, py_)
+                centres = ogr.Geometry(ogr.wkbPolygon)
+                centres.AddGeometry(cx)
+                if not whole.Intersects(centres):
+                    key = (ww, wh)
+                    if key not in fills:
+                        f = mem.Create('', ww, wh, nb, dtype)
+                        for b in range(1, nb + 1):
+                            f.GetRasterBand(b).Fill(nodata)
+                        fills = {key: f.ReadRaster()}       # keep one buffer: edge windows differ in size
+                    out.WriteRaster(x0, y0, ww, wh, fills[key])
+                    outside += 1
+                    continue
+                m = mem.Create('', ww, wh, nb, dtype)
+                m.SetGeoTransform((gt[0] + x0 * gt[1], gt[1], 0.0, gt[3] + y0 * gt[5], 0.0, gt[5]))
+                m.SetProjection(wkt)
+                m.WriteRaster(0, 0, ww, wh, out.ReadRaster(x0, y0, ww, wh))
+                if gdal.Rasterize(m, vds, options=gdal.RasterizeOptions(**ropts)) is None:
+                    raise RuntimeError('masking returned nothing')
+                out.WriteRaster(x0, y0, ww, wh, m.ReadRaster())
+                m = None
+                crossed += 1
+        return crossed, outside, inside
+
+    @staticmethod
+    def _vector_in_raster_crs(path, layer, where, r_srs):
+        """Copy the clip polygons into the raster's horizontal CRS, in memory. Returns the
+        /vsimem/ path of a GeoPackage with one layer named "clip", or None."""
+        srs = r_srs.Clone()
+        strip = getattr(srs, 'StripVertical', None)      # GDAL 3.6+; older GDAL keeps the compound CRS
+        if strip is not None and srs.IsCompound():
+            strip()
+        dst = '/vsimem/rasteropt_clip_{}.gpkg'.format(uuid.uuid4().hex)
+        opts = dict(format='GPKG', layers=[layer], layerName='clip', dstSRS=srs.ExportToWkt(), reproject=True)
+        if where:
+            opts['where'] = where
+        try:
+            out = gdal.VectorTranslate(dst, path, options=gdal.VectorTranslateOptions(**opts))
+        except Exception:
+            out = None
+        if out is None:
+            gdal.Unlink(dst)
+            return None
+        out = None
+        return dst
+
+    def _crop_and_mask(self, src_ds, path, layer, where, win, nodata, output_folder, feedback, n_poly,
+                       layer_label=None):
+        """Clip without a warp: copy the window to an uncompressed tiled temp GTiff, then burn
+        NoData outside the polygons in place. Returns (dataset, tmp_path), or None to fall back."""
+        c0, r0, c1, r1 = win
+        nb = src_ds.RasterCount
+        bps = max(1, gdal.GetDataTypeSize(src_ds.GetRasterBand(1).DataType) // 8)
+        need_mb = (c1 - c0) * (r1 - r0) * nb * bps / 1048576.0
+        # The temporary crop is kept ZSTD-1 compressed (lossless): less disk traffic, and the pyramids can then
+        # be built on all threads. Measured on a 4.3 GB DSM: whole run 118 s against 156-159 s uncompressed.
+        # RASTEROPT_CLIP_TEMP=raw keeps it uncompressed. The free-space check and the BigTIFF choice still use
+        # the uncompressed size, since some data barely compresses.
+        packed = (os.environ.get('RASTEROPT_CLIP_TEMP', '').lower() not in ('raw', 'uncompressed', 'none', '0')
+                  and self._zstd_available())
+        free_mb = self._free_disk_mb(output_folder)
+        if free_mb is not None and free_mb < need_mb * 1.15 + 1024:
+            feedback.pushInfo('  Clipping  : not enough free space for the fast clip ({:.1f} GB needed, '
+                              '{:.1f} GB free) - using the slower one'.format(need_mb / 1024.0, free_mb / 1024.0))
+            return None
+        msg = ('  Clipping  : {} polygon(s) from "{}", outside NoData = {} (fast: crop {}x{} px, '
+               'then mask; ' + ('up to ' if packed else '') + '{:.1f} GB temporary'
+               + (', ZSTD-1 compressed' if packed else '') + ')...')
+        feedback.pushInfo(msg.format(n_poly, layer_label or layer, nodata, c1 - c0, r1 - r0, need_mb / 1024.0))
+        fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
+        os.close(fd)
+        os.remove(tmp_path)
+        co = ['TILED=YES', 'BLOCKXSIZE=512', 'BLOCKYSIZE=512', 'BIGTIFF=YES' if need_mb > 3500 else 'BIGTIFF=IF_SAFER']
+        if packed:
+            co += ['COMPRESS=ZSTD', 'ZSTD_LEVEL=1', 'NUM_THREADS=ALL_CPUS']
+        err = None
+        t_c = time.time()
+        try:
+            with self._threaded_reads():
+                out = gdal.Translate(tmp_path, src_ds, options=gdal.TranslateOptions(
+                    format='GTiff', srcWin=[c0, r0, c1 - c0, r1 - r0], creationOptions=co,
+                    noData=nodata, callback=self._progress_cb, callback_data=feedback))
+            if out is None:
+                raise RuntimeError('crop returned nothing')
+            out = None
+            feedback.pushInfo('  Clip crop : {}'.format(self._fmt_time(time.time() - t_c)))
+            t_c = time.time()
+            if feedback.isCanceled():
+                raise RuntimeError('cancelled')
+            out = gdal.Open(tmp_path, gdal.GA_Update)
+            stats = self._mask_outside(out, path, layer, where, nodata)
+            out.FlushCache()
+            out = None
+            feedback.pushInfo('  Clip mask : {}{}'.format(self._fmt_time(time.time() - t_c), (
+                ' ({} of {} windows on the clip line rasterized, {} outside filled, {} inside untouched)'.format(
+                    stats[0], sum(stats), stats[1], stats[2]) if stats else '')))
+            out = gdal.Open(tmp_path)
+        except Exception as exc:
+            out = None
+            err = exc
+        if err is not None or feedback.isCanceled():
+            self._remove_all([tmp_path], None)
+            if feedback.isCanceled():
+                raise COGError('Cancelled by user during clip.')
+            feedback.pushInfo('  Clipping  : fast clip failed ({}) - using the slower one'.format(err))
+            return None
+        feedback.pushInfo('  {:<10}: -> {}x{} px, {} bands'.format(
+            'Clip', out.RasterXSize, out.RasterYSize, out.RasterCount))
         return out, tmp_path

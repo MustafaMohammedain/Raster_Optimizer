@@ -36,6 +36,10 @@ const ICON = {
   check:'<svg class="i" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>',
   paste:'<svg class="i" viewBox="0 0 24 24"><path d="M9 3h6v3H9z"/><path d="M7 4.5H5v16.5h14V4.5h-2"/></svg>',
   chev:'<svg class="i echev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>',
+  // COG status: a filled seal, check (valid) or cross (not a COG)
+  cogOk:'<svg class="cog-ic ok" viewBox="0 0 24 24"><path d="M12 1.8l2.6 1.9 3.2-.1 1 3 2.6 1.9-1 3 1 3-2.6 1.9-1 3-3.2-.1L12 22.2l-2.6-1.9-3.2.1-1-3L2.6 15.5l1-3-1-3 2.6-1.9 1-3 3.2.1z"/><path class="mk" d="M7.8 12.3l2.7 2.7 5.7-6"/></svg>',
+  cogNo:'<svg class="cog-ic no" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path class="mk" d="M8.5 8.5l7 7M15.5 8.5l-7 7"/></svg>',
+  cogErr:'<svg class="cog-ic err" viewBox="0 0 24 24"><path d="M12 2.5 22 20.5H2z"/><path class="mk" d="M12 9.5v5M12 17.3v.2"/></svg>',
 };
 for (const k in ICON) ICON[k] = ICON[k].replace('<svg ', '<svg aria-hidden="true" ');
 
@@ -82,8 +86,18 @@ const PARAM_HELP = {
   },
   compression: {
     title: 'Compression Codec',
-    body: 'Algorithm used to compress raster tiles. Lossless (DEFLATE, ZSTD, LZW) keeps exact pixel values; lossy (JPEG, WebP) gives much smaller 8-bit RGB files; LERC / LERC+DEFLATE / LERC+ZSTD are lossless at max error 0 or error-bounded above 0 for DEMs and scientific rasters. Advisor measures all suitable codecs on your raster.',
-    tip: 'Orthophotos: JPEG or WebP. DEM/DSM: ZSTD, DEFLATE, or LERC+ZSTD. Thematic: DEFLATE.'
+    body: 'Algorithm used to compress raster tiles. Lossless shows ZSTD and DEFLATE (exact pixel values). Lossy shows LERC+DEFLATE for DEMs and scientific rasters (every pixel within the max error you set) and JPEG / WebP for 8-bit imagery. LZW, LERC and LERC+ZSTD are under Advanced codecs. Advisor measures all suitable codecs on your raster.',
+    tip: 'Orthophotos: JPEG or WebP. DEM/DSM: ZSTD (lossless) or LERC+DEFLATE (lossy). Thematic: DEFLATE.'
+  },
+  quality_mode: {
+    title: 'Lossless or Lossy',
+    body: 'Lossless keeps every pixel value exactly (ZSTD, DEFLATE). Lossy makes much smaller files and lets pixels change: within the LERC max error you set for DEMs, or by JPEG / WebP quality for imagery. With Auto-route on, Lossless also keeps RGB imagery lossless (ZSTD / DEFLATE instead of JPEG).',
+    tip: 'Measured on a 5 cm LiDAR DSM: LERC+DEFLATE at 1 mm was 64% smaller than lossless DEFLATE, at 1 cm 82% smaller.'
+  },
+  keep_lossless_lerc: {
+    title: 'Keep LERC (lossless)',
+    body: 'LERC at max error 0 hardly compresses float rasters: on a 5 cm LiDAR DSM it was about twice the size of ZSTD or DEFLATE with predictor 3, with the same pixels. So float rasters are written with ZSTD (or DEFLATE) and predictor 3 instead. Turn this on only if you need LERC itself, for example when a receiving system expects LERC.',
+    tip: 'Integer rasters always keep LERC: it is lossless and compact for them.'
   },
   effort: {
     title: 'Compression Level',
@@ -112,7 +126,7 @@ const PARAM_HELP = {
   },
   max_z_error: {
     title: 'LERC Max Error (MAX_Z_ERROR)',
-    body: 'Maximum allowed per-pixel error in the raster\'s own units (e.g. 0.01 = 1 cm for a metric DEM). 0 is lossless; LERC uses no TIFF predictor. Note: some readers (e.g. GeoServer\'s default imageio-ext GeoTIFF reader) require the GDAL-backed reader to open LERC files.',
+    body: 'Maximum allowed per-pixel error in the raster\'s own units (e.g. 0.01 = 1 cm for a metric DEM). 0 is lossless; LERC uses no TIFF predictor. On float rasters, 0 is written as ZSTD (or DEFLATE) with predictor 3 instead, because lossless LERC barely compresses floats. Note: some readers (e.g. GeoServer\'s default imageio-ext GeoTIFF reader) require the GDAL-backed reader to open LERC files.',
     tip: 'Use 0 for exact values, or 0.001–0.01 on Float32 DEMs for much smaller files.'
   },
   predictor: {
@@ -226,6 +240,10 @@ const DEFAULT_FORM = {
   zstd_level: 6,
   jpeg_quality: 80,
   max_z_error: 0,
+  quality_mode: 'lossless',
+  type_chosen: false,            // the codec list unlocks once Lossless or Lossy is chosen
+  adv_codecs: false,
+  keep_lossless_lerc: false,
   fourth_band: 'auto',
   predictor: 'auto',
   tiled: true,
@@ -262,8 +280,10 @@ const DEFAULT_FORM = {
 const PRESETS = {
   ortho:    { label: 'RGB Ortho',   cog: { compression: 'JPEG', jpeg_quality: 80, blocksize: 512, overviews: true, resampling: 'AUTO' },
                                     compress: { compression: 'JPEG', jpeg_quality: 85 } },
-  dem:      { label: 'DEM / DSM',   cog: { compression: 'ZSTD', effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
+  dem:      { label: 'DEM',   cog: { compression: 'ZSTD', effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
                                     compress: { compression: 'ZSTD', zstd_level: 6, predictor: 'auto' } },
+  dem_lossy: { label: 'DEM', cog: { compression: 'LERC_DEFLATE', max_z_error: 0.01, effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
+                                    compress: { compression: 'LERC_DEFLATE', max_z_error: 0.01, zlevel: 6 } },
   thematic: { label: 'Thematic',    cog: { compression: 'DEFLATE', effort: 'max', blocksize: 256, overviews: true, resampling: 'NEAREST' },
                                     compress: { compression: 'DEFLATE', zlevel: 9, predictor: 'auto' } },
   archive:  { label: 'Max Archive', cog: { compression: 'DEFLATE', effort: 'max', blocksize: 512, overviews: true, resampling: 'AUTO' },
@@ -272,8 +292,8 @@ const PRESETS = {
 
 // What each preset sets, per mode (the active one is shown under the preset tabs).
 const PRESET_DESC = {
-  cog: { ortho: 'JPEG · 512 px', thematic: 'DEFLATE · 256 px', archive: 'DEFLATE 9 · 512 px' },
-  compress: { ortho: 'JPEG · q85', thematic: 'DEFLATE 9', archive: 'DEFLATE 9' },
+  cog: { ortho: 'JPEG · 512 px', dem_lossy: 'LERC ±1 cm', thematic: 'DEFLATE · 256 px', archive: 'DEFLATE 9 · 512 px' },
+  compress: { ortho: 'JPEG · q85', dem_lossy: 'LERC ±1 cm', thematic: 'DEFLATE 9', archive: 'DEFLATE 9' },
 };
 
 const COMP_HINTS = {
@@ -288,9 +308,18 @@ const COMP_HINTS = {
 };
 
 const LOSSY = new Set(['JPEG', 'WEBP']);
+// Compression level behind Fast / Balanced / Smallest (same as EFFORT_LEVELS in rasteropt/cog_base.py)
+const EFFORT_LEVELS = { DEFLATE: { fast: 1, balanced: 6, max: 9 }, ZSTD: { fast: 1, balanced: 3, max: 9 },
+  LERC_DEFLATE: { fast: 1, balanced: 6, max: 9 }, LERC_ZSTD: { fast: 1, balanced: 3, max: 9 } };
+// Codecs shown for each choice of the Lossless / Lossy switch; 'adv' only with Advanced codecs on.
+const CODEC_GROUPS = {
+  lossless: { main: ['ZSTD', 'DEFLATE'], adv: ['LZW', 'LERC_DEFLATE', 'LERC', 'LERC_ZSTD'] },
+  lossy:    { main: ['LERC_DEFLATE', 'JPEG', 'WEBP'], adv: ['LERC', 'LERC_ZSTD'] },
+};
 const LERC = new Set(['LERC', 'LERC_DEFLATE', 'LERC_ZSTD']);
 const codecLabel = c => ({ WEBP: 'WebP', LERC_DEFLATE: 'LERC+DEFLATE', LERC_ZSTD: 'LERC+ZSTD' }[c] || c);
 const isLercLossy = (comp, mze) => LERC.has(comp) && Number(mze || 0) > 0;
+const qualityOf = (comp, mze) => (LOSSY.has(comp) || isLercLossy(comp, mze)) ? 'lossy' : 'lossless';
 
 const RAMPS = {
   terrain: [[0,18,64,132],[.18,34,126,158],[.36,84,174,104],[.56,216,204,116],[.78,178,124,84],[1,248,248,252]],
@@ -313,6 +342,17 @@ const S = {
   deps: null, depsLogSince: 0,
   pasteTarget: 'queue', disk: null,
   theme: 'auto', showHelp: false, queueRestored: false,
+  // per-raster settings: S.edit is the raster (fkey) whose settings the panel shows, S.batchForm
+  // the batch settings meanwhile, S.fileOwn the settings each raster has of its own
+  edit: null, batchForm: null, fileOwn: {},
+  // a run of several setting groups: the groups still to start, and the results of those done
+  runPlan: [], chainResults: [], runForms: {},
 };
+
+// Settings a raster can have of its own; output folder, naming, clip and mode stay batch-wide.
+const PER_FILE_KEYS = ['auto_route', 'quality_mode', 'compression', 'effort', 'zlevel', 'zstd_level', 'jpeg_quality',
+  'max_z_error', 'keep_lossless_lerc', 'adv_codecs', 'fourth_band', 'predictor', 'blocksize', 'overviews', 'resampling',
+  'compress_tiled', 'compress_blocksize', 'compress_overviews', 'compress_resampling', 'mask_black',
+  'pixel_size_enabled', 'pixel_size', 'pixel_resampling', 'sparse_tiles'];
 
 const fkey = p => String(p || '').toLowerCase().replace(/\//g, '\\');

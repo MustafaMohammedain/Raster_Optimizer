@@ -51,6 +51,7 @@ function applyTrialRow(r, targetView) {
   S.form.auto_route = false;
   S.form.mode = isCog ? 'cog' : 'compress';
   S.form.compression = r.apply.compression;
+  S.form.type_chosen = true;
   if (r.apply.jpeg_quality != null) S.form.jpeg_quality = r.apply.jpeg_quality;
   if (r.apply.effort) S.form.effort = r.apply.effort;
   if (r.apply.zlevel != null) S.form.zlevel = r.apply.zlevel;

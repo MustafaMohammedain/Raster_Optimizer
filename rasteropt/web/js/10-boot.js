@@ -51,7 +51,7 @@ function wireEvents() {
     const name = window.prompt('Name this custom preset (e.g. "Drone 5cm WebP"):');
     if (!name || !name.trim()) return;
     const snap = {};
-    for (const k of ['mode','auto_route','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','fourth_band','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
+    for (const k of ['mode','auto_route','quality_mode','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
       snap[k] = S.form[k];
     }
     try {
@@ -72,7 +72,7 @@ function wireEvents() {
     const chip = e.target.closest('[data-recipe]');
     if (chip && S.recipes[chip.dataset.recipe]) {
       const rec = S.recipes[chip.dataset.recipe];
-      Object.assign(S.form, rec);
+      Object.assign(S.form, rec, { type_chosen: true });
       markDryRunStale();
       if (rec.mode === 'cog' && S.view !== 'optimize') setView('optimize');
       else if (rec.mode === 'compress' && S.view !== 'compress') setView('compress');
@@ -85,11 +85,39 @@ function wireEvents() {
     $$(sel + ' button').forEach(b => b.onclick = () => {
       if (b.disabled) return;
       S.form[key] = b.dataset.v;
-      if (key === 'compression') S.form.auto_route = false;
+      if (key === 'compression') {
+        S.form.auto_route = false;
+        // a LERC button keeps the side of the Lossless / Lossy switch it was picked from
+        if (LERC.has(b.dataset.v)) {
+          if (S.form.quality_mode === 'lossy' && !(Number(S.form.max_z_error) > 0)) S.form.max_z_error = 0.01;
+          if (S.form.quality_mode === 'lossless') S.form.max_z_error = 0;
+        }
+      }
       markDryRunStale(); syncFormToDom(); scheduleSaveForm(); renderQueue();
     });
   };
   bindSeg('#segComp', 'compression');
+  // Lossless / Lossy: with a manual codec, switch to that group's first codec
+  $$('#segQual button').forEach(btn => btn.onclick = () => {
+    const q = btn.dataset.v, f = S.form;
+    f.quality_mode = q;
+    const first = !f.type_chosen;
+    f.type_chosen = true;
+    if (!f.auto_route && (first || qualityOf(f.compression, f.max_z_error) !== q)) {
+      const zstdOk = !S.engine || !!S.engine.zstd;
+      if (q === 'lossless') {
+        f.compression = zstdOk ? 'ZSTD' : 'DEFLATE';
+        f.max_z_error = 0;
+      } else {
+        // a DEM in the queue -> LERC+DEFLATE at 1 cm; imagery -> JPEG
+        const anyFloat = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && /^Float/.test(i.dtype || ''); });
+        const anyImage = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.dtype === 'Byte'; });
+        f.compression = (anyFloat || !anyImage) ? 'LERC_DEFLATE' : 'JPEG';
+        if (LERC.has(f.compression)) f.max_z_error = Number(f.max_z_error) > 0 ? f.max_z_error : 0.01;
+      }
+    }
+    markDryRunStale(); syncFormToDom(); scheduleSaveForm(); renderQueue();
+  });
   bindSeg('#segEffort', 'effort');
 
   const bindChips = (sel, key) => $$(sel + ' button').forEach(b => b.onclick = () => {
@@ -112,14 +140,14 @@ function wireEvents() {
       else if (el.type === 'range' || el.type === 'number' || k === 'blocksize' || k === 'compress_blocksize') {
         S.form[k] = el.value === '' ? '' : Number(el.value);
       } else S.form[k] = el.value;
-      if (['zlevel','zstd_level','jpeg_quality','max_z_error','fourth_band','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
+      if (['zlevel','zstd_level','jpeg_quality','max_z_error','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
       if (k === 'recursive' || k === 'folder_filter') refreshFolders();
       if (k === 'output_folder' || k === 'same_folder') refreshDisk();
       if (k === 'clip_path') loadVectorInfo(el.value);
       if (['clip_enabled', 'clip_layer', 'clip_where'].includes(k)) scheduleClipCheck();
       syncFormToDom();
       scheduleSaveForm();
-      if (['pixel_size_enabled', 'pixel_size', 'mask_black', 'clip_enabled', 'compression', 'max_z_error', 'predictor', 'resampling', 'compress_resampling'].includes(k)) renderQueue();
+      if (['pixel_size_enabled', 'pixel_size', 'mask_black', 'clip_enabled', 'compression', 'max_z_error', 'keep_lossless_lerc', 'predictor', 'resampling', 'compress_resampling'].includes(k)) renderQueue();
     });
   });
 
@@ -149,7 +177,11 @@ function wireEvents() {
   $('#emAddFiles').onclick = () => pickAndAdd('files');
   $('#emAddFolder').onclick = () => pickAndAdd('folder');
   $('#emPaste').onclick = () => openPaste('queue');
+  $('#btnEditDone').onclick = () => editRaster(null);
+  $('#btnEditReset').onclick = () => { if (S.edit) resetOwn(S.edit); };
   $('#btnClear').onclick = () => {
+    if (S.edit) editRaster(null);
+    S.fileOwn = {}; saveOwn();
     S.files = []; S.dryRun = null; S.dryByFile = {}; S.clipCheck = null; S.clipByFile = {};
     renderClipBoundsBar(); renderQueue(); syncBenchQuickPick(); refreshDisk();
   };
@@ -163,7 +195,12 @@ function wireEvents() {
     const insp = e.target.closest('[data-insp]');
     if (insp) { rowAction('insp', Number(insp.dataset.insp)); return; }
     const bench = e.target.closest('[data-bench]');
-    if (bench) rowAction('bench', Number(bench.dataset.bench));
+    if (bench) { rowAction('bench', Number(bench.dataset.bench)); return; }
+    const run = e.target.closest('[data-run]');
+    if (run) { rowAction('run', Number(run.dataset.run)); return; }
+    // a click on the row itself shows (or hides) that raster's own settings
+    const card = e.target.closest('.fcard');
+    if (card && !e.target.closest('button, a, input, select')) rowAction('edit', Number(card.dataset.idx));
   });
   $('#rowMenu').addEventListener('click', e => {
     const it = e.target.closest('[data-act]');
@@ -200,13 +237,22 @@ function wireEvents() {
   // setting rows stay open or closed as the user left them
   let folds = {};
   try { folds = JSON.parse(localStorage.getItem('ro.folds') || '{}') || {}; } catch {}
+  if (!('comp' in folds)) folds.comp = true;      // first start: Compression open
+  // setting cards work as an accordion: opening one closes the others, so the panel stays short
+  const cards = () => $$('#recipePanel .recipe-scroll details.fold-card[data-fold]');
   $$('details[data-fold]').forEach(d => {
     d.open = !!folds[d.dataset.fold];
     d.addEventListener('toggle', () => {
       folds[d.dataset.fold] = d.open;
+      if (d.open && d.matches('.recipe-scroll details.fold-card')) {
+        cards().forEach(o => { if (o !== d && o.open) { o.open = false; folds[o.dataset.fold] = false; } });
+      }
       try { localStorage.setItem('ro.folds', JSON.stringify(folds)); } catch {}
     });
   });
+  // a restored state with several cards open keeps only the first
+  let seen = false;
+  cards().forEach(o => { if (o.open) { if (seen) { o.open = false; folds[o.dataset.fold] = false; } seen = true; } });
 
   // arrow keys inside tab lists and radio groups (automatic activation)
   document.addEventListener('keydown', e => {
@@ -401,10 +447,13 @@ function wireEvents() {
     const idx = Number(card.dataset.idx);
     const focusAt = i => requestAnimationFrame(() => $(`#fileList .fcard[data-idx="${i}"]`)?.focus());
     const up = e.key === 'ArrowUp', down = e.key === 'ArrowDown';
-    if (e.key === 'Delete') {
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      S.files.splice(idx, 1);
-      markDryRunStale(); scheduleClipCheck(); renderQueue(); syncBenchQuickPick(); refreshDisk();
+      rowAction('edit', idx);
+      focusAt(idx);
+    } else if (e.key === 'Delete') {
+      e.preventDefault();
+      rowAction('rm', idx);
       if (S.files.length) focusAt(Math.min(idx, S.files.length - 1));
     } else if (e.altKey && (up || down)) {
       e.preventDefault();
@@ -491,6 +540,8 @@ async function boot() {
   setView(S.form.mode === 'compress' ? 'compress' : 'optimize');
   syncFormToDom();
   const queued = savedQueue();
+  loadOwn();
+  loadPlan();
   renderQueue();
   renderInspectList();
   renderInspectDetail();
@@ -503,6 +554,11 @@ async function boot() {
   if (queued.length) await addPaths(queued, { restore: true, quiet: true });
   S.queueRestored = true;
   saveQueue();
+  // own settings of rasters no longer in the queue are dropped
+  const inQueue = new Set(S.files.map(x => fkey(x.path)));
+  for (const k of Object.keys(S.fileOwn)) if (!inQueue.has(k)) delete S.fileOwn[k];
+  saveOwn();
+  renderQueue();
 }
 
 boot();

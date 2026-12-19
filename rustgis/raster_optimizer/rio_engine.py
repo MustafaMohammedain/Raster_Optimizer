@@ -65,6 +65,7 @@ from rasteropt.common import (  # noqa: E402
     fmt_bytes,
     fmt_time,
     gather_inputs,
+    lossless_lerc_swap,
     route_codec,
 )
 
@@ -299,13 +300,14 @@ def _resolve_pixel_resampling(mode: str, ovr_res: str) -> str:
     return m if m in _RESAMPLING_MAP else ovr_res
 
 
-def _resolve_ovr_resampling(mode: str, has_ct: bool, nbits: int | None, dtype_name: str) -> str:
+def _resolve_ovr_resampling(mode: str, has_ct: bool, nbits: int | None, dtype_name: str,
+                            band_count: int | None = None) -> str:
     m = str(mode or "AUTO").upper()
-    if m in ("AVERAGE", "NEAREST", "BILINEAR", "CUBIC"):
+    if m in ("AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"):
         return m
     if has_ct or nbits == 1:
         return "NEAREST"
-    return "AVERAGE"
+    return "LANCZOS" if (dtype_name in ("uint8", "Byte") and band_count in (3, 4)) else "AVERAGE"
 
 
 def _auto_overview_levels(width: int, height: int, blocksize: int) -> list[int]:
@@ -891,6 +893,7 @@ def optimize_one_cog(
     effort: str = "balanced",
     quality: int = 80,
     max_z_error: float = 0.0,
+    keep_lossless_lerc: bool = False,
     blocksize: int = 512,
     overviews: bool = True,
     resampling: str = "AUTO",
@@ -938,6 +941,13 @@ def optimize_one_cog(
             raise OptimizerError(f"Unsupported COG codec: {want_codec}")
         comp = want_codec
 
+    # Lossless LERC hardly compresses float data: same rule as the GDAL engine (common.lossless_lerc_swap)
+    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    if _swap:
+        notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
+                     "with predictor 3 (same pixels, about half the size).")
+        comp = _swap
+
     # Validate lossy codec compatibility
     if comp == "JPEG":
         if dtype_name != "Byte":
@@ -980,7 +990,7 @@ def optimize_one_cog(
 
     bs = int(blocksize) if int(blocksize) in BLOCK_SIZES else 512
     eff_key = effort if effort in ("fast", "balanced", "max") else "balanced"
-    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name)
+    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name, eff_bands)
 
     cog_opts: dict[str, Any] = {
         "driver": "COG",
@@ -1105,6 +1115,7 @@ def compress_one_geotiff(
     zstd_level: int = 9,
     quality: int = 85,
     max_z_error: float = 0.0,
+    keep_lossless_lerc: bool = False,
     predictor: str = "auto",
     tiled: bool = True,
     blocksize: int = 512,
@@ -1154,6 +1165,11 @@ def compress_one_geotiff(
         if want_codec not in COMPRESS_NAMES:
             raise OptimizerError(f"Unsupported compression codec: {want_codec}")
         comp = want_codec
+    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    if _swap:
+        notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
+                     "with predictor 3 (same pixels, about half the size).")
+        comp = _swap
 
     bs = int(blocksize) if int(blocksize) in BLOCK_SIZES else 512
     co: dict[str, Any] = {
@@ -1288,7 +1304,7 @@ def compress_one_geotiff(
                 rshutil.copy(src_path, tmp_path, **co)
 
             if overviews:
-                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name)
+                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name, expected["bands"])
                 levels = _auto_overview_levels(expected["width"], expected["height"], bs)
                 if levels:
                     if progress:

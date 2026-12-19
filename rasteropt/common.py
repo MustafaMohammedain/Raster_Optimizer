@@ -121,19 +121,63 @@ def compute_savings(original_bytes, final_bytes):
 
 
 # ── auto-route ────────────────────────────────────────────────────────────────
-def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha_last=False, zstd_ok=True):
+AUTO_LOSSY_MAX_Z_ERROR = 0.01      # Auto-route with Lossy: float rasters get LERC within 1 cm (1 unit / 100)
+
+
+def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha_last=False, zstd_ok=True,
+                lossless_only=False, lossy=False):
     """Codec picked by Auto-route (the same rule in COG, Compress, dry-run and UI):
 
-    palette / 1-bit -> DEFLATE; float -> ZSTD (DEFLATE without ZSTD);
+    palette / 1-bit -> DEFLATE (class codes must never blend, so always lossless);
+    float -> ZSTD (DEFLATE without ZSTD), or LERC+DEFLATE when ``lossy`` (Lossy chosen in the app);
     8-bit RGB, or RGB + alpha band -> JPEG; everything else -> ZSTD / DEFLATE.
-    A 4-band raster whose 4th band is not alpha (RGB + NIR, ...) stays lossless."""
+    A 4-band raster whose 4th band is not alpha (RGB + NIR, ...) stays lossless.
+    ``lossless_only`` (the Lossless choice in the app): RGB goes to ZSTD / DEFLATE, never JPEG."""
     if has_color_table or nbits == 1:
         return "DEFLATE"
     if dtype_name in ("Float16", "Float32", "Float64"):
+        if lossy and not lossless_only:
+            return "LERC_DEFLATE"
         return "ZSTD" if zstd_ok else "DEFLATE"
-    if dtype_name == "Byte" and (band_count == 3 or (band_count == 4 and alpha_last)):
+    if not lossless_only and dtype_name == "Byte" and (band_count == 3 or (band_count == 4 and alpha_last)):
         return "JPEG"
     return "ZSTD" if zstd_ok else "DEFLATE"
+
+
+LERC_FAMILY = ("LERC", "LERC_DEFLATE", "LERC_ZSTD")
+FLOAT_TYPES = ("Float16", "Float32", "Float64")
+
+
+def lossless_lerc_swap(compress, max_z_error, dtype_name, zstd_ok=True, keep_lerc=False):
+    """Lossless codec to use instead of LERC at MAX_Z_ERROR=0 on float data, or None.
+
+    LERC lossless hardly compresses floating-point rasters: on a 5 cm LiDAR DSM
+    (4001 x 4001 px, Float32) it gave 64.3 MB (LERC_ZSTD 51.7 MB) against 64.0 MB
+    uncompressed, 30.8 MB for DEFLATE + predictor 3 and 30.1 MB for ZSTD +
+    predictor 3. Same pixels either way, so the lossless float codec is used.
+    Integer rasters keep LERC: it is lossless and compact for them. ``keep_lerc``
+    (the "Keep LERC" option) writes lossless LERC as asked."""
+    try:
+        mze = float(max_z_error or 0)
+    except (TypeError, ValueError):
+        mze = 0.0
+    if keep_lerc or str(compress).upper() not in LERC_FAMILY or mze > 0 or dtype_name not in FLOAT_TYPES:
+        return None
+    return "ZSTD" if zstd_ok else "DEFLATE"
+
+
+def auto_overview_resampling(dtype_name, band_count, has_color_table=False, nbits=None):
+    """Overview resampling for AUTO: NEAREST keeps palette / 1-bit classes; LANCZOS for 8-bit RGB(A)
+    photos; AVERAGE for everything else (elevation, multispectral, scientific data).
+
+    Measured on a 5 cm drone ortho (JPEG q80 COG): against AVERAGE, LANCZOS levels were 15-16%
+    sharper (mean edge strength) with the same brightness and colour, +1.7% contrast, +1.6% size
+    and about 40% longer to build; NEAREST was sharper still but grainy (shimmer / moire)."""
+    if has_color_table or nbits == 1:
+        return "NEAREST"
+    if dtype_name == "Byte" and band_count in (3, 4):
+        return "LANCZOS"
+    return "AVERAGE"
 
 
 # ── inputs ────────────────────────────────────────────────────────────────────

@@ -52,11 +52,19 @@ def build_parser():
                     help="What band 4 of a 4-band 8-bit raster is: auto (as marked, NIR-safe), data (keep it as a "
                          "lossless band) or alpha (transparency).")
     pc.add_argument("-q", "--quality", type=int, default=80, help="JPEG / WebP quality 1-100.")
+    pc.add_argument("--keep-lossless-lerc", action="store_true",
+                    help="With LERC at max error 0: write LERC even for float rasters (default: they are "
+                         "written as ZSTD/DEFLATE with predictor 3, the same pixels at about half the size).")
+    pc.add_argument("--lossless-only", action="store_true",
+                    help="With --auto-route: never pick a lossy codec (RGB goes to ZSTD/DEFLATE, not JPEG).")
     pc.add_argument("--max-z-error", type=float, default=0.0,
                     help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
     pc.add_argument("--blocksize", type=int, choices=(256, 512, 1024, 2048), default=512)
     pc.add_argument("--no-overviews", action="store_true", help="Skip building overview pyramid.")
-    pc.add_argument("--resampling", choices=("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC"), default="AUTO")
+    pc.add_argument("--resampling", choices=("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"),
+                    default="AUTO",
+                    help="Overview resampling. AUTO: LANCZOS for 8-bit RGB photos, NEAREST for palette / 1-bit, "
+                         "AVERAGE otherwise.")
     pc.add_argument("--mask-black", action="store_true", help="Make every exact (0,0,0) pixel of a 3-band 8-bit RGB raster transparent (removes black borders).")
     pc.add_argument("--pixel-size", type=float, default=0.0, help="Target pixel size (GSD) in CRS units.")
     pc.add_argument("--pixel-resampling", default="AUTO", help="Warp resampling method for --pixel-size.")
@@ -79,6 +87,11 @@ def build_parser():
                     help="What band 4 of a 4-band 8-bit raster is: auto (as marked, NIR-safe), data (keep it as a "
                          "lossless band) or alpha (transparency).")
     pg.add_argument("-q", "--quality", type=int, default=85, help="JPEG / WebP quality 1-100.")
+    pg.add_argument("--keep-lossless-lerc", action="store_true",
+                    help="With LERC at max error 0: write LERC even for float rasters (default: they are "
+                         "written as ZSTD/DEFLATE with predictor 3, the same pixels at about half the size).")
+    pg.add_argument("--lossless-only", action="store_true",
+                    help="With --auto-route: never pick a lossy codec (RGB goes to ZSTD/DEFLATE, not JPEG).")
     pg.add_argument("--max-z-error", type=float, default=0.0,
                     help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
     pg.add_argument("--predictor", choices=compress.PREDICTORS, default="auto")
@@ -197,6 +210,8 @@ def main(argv=None):
         auto_route=bool(args.auto_route),
         jpeg_quality=args.quality, max_z_error=getattr(args, "max_z_error", 0.0),
         fourth_band=getattr(args, "fourth_band", "auto"),
+        keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
+        quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
         blocksize=args.blocksize, sparse_tiles=args.sparse,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )

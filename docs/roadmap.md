@@ -18,13 +18,25 @@ item or to suggest another.
   3.44 LTR and QGIS 4, then publish.
 - **Clip in the RustGIS plugin.** The registry allows a vector reader in `requirements.txt`; see
   [parity.md](parity.md).
+- **All-in-one Windows download (studied December 2026; worth doing).** For PCs with neither QGIS
+  nor Python, which today cannot run the app at all. Plan:
+  - *Build*: not a PyInstaller one-file EXE (it unpacks to a temp folder at every start, which is
+    slow with GDAL's DLLs and is a common antivirus false-positive trigger). Instead a folder app:
+    the official embeddable Python, the pinned Windows GDAL wheel from cgohlke/geospatial-wheels
+    (the one the sandbox test already uses), numpy, and the app; a small `Raster Optimizer.exe`
+    launcher that starts `pythonw` with the app. Shipped as a zip and as an Inno Setup installer.
+  - *Size*: to be measured on the first build (GDAL wheel + PROJ data are the bulk).
+  - *Signing*: Azure Artifact Signing (about $9.99 a month) is open to individual developers only in
+    the USA and Canada, so elsewhere the options are an OV certificate (about $150-300 a year), the
+    Microsoft Store (free, the Store signs the package, no SmartScreen warning), or unsigned with a
+    "More info > Run anyway" note. Even signed builds show SmartScreen warnings until downloads build
+    reputation. Suggested order: unsigned zip on GitHub Releases first, Store listing second.
+  - *Licences*: add GDAL, PROJ, Python and numpy notices to `THIRD_PARTY_NOTICES.md`; GDAL (MIT),
+    PROJ (MIT), numpy (BSD) and Python (PSF) all allow redistribution with their notices.
+  - *CI*: a Windows job in `tests.yml` that builds the zip, runs `rasteropt --cli` on a test raster
+    from it, and attaches it to the release.
 
 ## Later
-
-- **All-in-one Windows download.** A bundle with Python, GDAL and the app, for PCs with neither QGIS
-  nor Python. It needs a relocatable Python plus the pinned GDAL wheel, an installer or zip build, a
-  code-signing decision, and a licence notice for every bundled component (update
-  `THIRD_PARTY_NOTICES.md`). Not started; the `.cmd` launcher and local wheel install cover most PCs.
 
 - **Watch folders.** Point Raster Optimizer at the export folder of a processing tool (Pix4D,
   Metashape, DJI Terra). It then optimizes and checks each new raster once it is complete, with a

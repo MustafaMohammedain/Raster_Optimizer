@@ -6,7 +6,7 @@ LOSSY                 = ('JPEG', 'WEBP')
 # LERC family: lossless at MAX_Z_ERROR=0, error-bounded above it. Treated as
 # lossless for the overview strategy; no TIFF predictor.
 LERC_NAMES            = ('LERC', 'LERC_DEFLATE', 'LERC_ZSTD')
-RESAMPLING_NAMES      = ('AUTO', 'AVERAGE', 'NEAREST', 'BILINEAR', 'CUBIC')
+RESAMPLING_NAMES      = ('AUTO', 'AVERAGE', 'NEAREST', 'BILINEAR', 'CUBIC', 'LANCZOS')
 WARP_RESAMPLING_NAMES = ('AUTO', 'AVERAGE', 'BILINEAR', 'CUBIC', 'CUBICSPLINE',
                          'LANCZOS', 'NEAREST', 'MODE')
 WARP_RESAMPLING_GDAL  = {

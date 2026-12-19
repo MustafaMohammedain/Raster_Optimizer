@@ -1,0 +1,98 @@
+# Clean-Windows checks of the setup paths (stands in for Windows Sandbox, which Windows Home lacks).
+# GitHub's Windows machines start clean for every run. Copy this file to .github/workflows/.
+#   A  no Python at all: the launcher says what to install
+#   C  embeddable Python (no pip): Install GDAL / Install from file stop with a clear message
+#   D  python.org Python: Install from file installs the pinned GDAL wheel offline, then a raster converts
+#   B  QGIS installed: the app finds its Python and GDAL (optional, about 15 minutes: Run workflow > qgis)
+name: Windows setup checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      qgis:
+        description: "Also check B: install QGIS LTR and find its Python (about 15 minutes)"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "Raster Optimizer.cmd"
+      - "rasteropt/engine.py"
+      - "rasteropt/app.py"
+      - "tools/ci_windows_checks.py"
+      - ".github/workflows/windows-checks.yml"
+  pull_request:
+    paths:
+      - "Raster Optimizer.cmd"
+      - "rasteropt/engine.py"
+      - "rasteropt/app.py"
+      - "tools/ci_windows_checks.py"
+      - ".github/workflows/windows-checks.yml"
+
+permissions:
+  contents: read
+
+env:
+  PY_EMBED: "3.13.17"
+  WHEELS_RELEASE: "v2026.11.14"            # keep equal to engine.PINNED_WHEELS_RELEASE
+  GDAL_WHEEL: "gdal-3.13.3-cp313-cp313-win_amd64.whl"
+  QGIS_MSI: "QGIS-OSGeo4W-3.44.16-1.msi"
+
+jobs:
+  setup-paths:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "A: with no Python at all, the launcher says what to install"
+        shell: cmd
+        run: |
+          rem Only System32 on PATH: no runner Python, no py / pyw launcher (it lives in C:\Windows)
+          set "PATH=C:\Windows\System32;C:\Windows\System32\Wbem"
+          call "Raster Optimizer.cmd" < NUL > launcher.txt 2>&1
+          set RC=%ERRORLEVEL%
+          type launcher.txt
+          findstr /c:"No Python was found" launcher.txt > NUL || (echo FAIL: the launcher did not say that no Python was found & exit /b 1)
+          if not "%RC%"=="1" (echo FAIL: exit code %RC%, expected 1 & exit /b 1)
+          echo PASS  launcher reports no Python and names QGIS / python.org
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download the embeddable Python and the pinned GDAL wheel
+        shell: pwsh
+        run: |
+          curl.exe -L --fail -o embed.zip "https://www.python.org/ftp/python/$env:PY_EMBED/python-$env:PY_EMBED-embed-amd64.zip"
+          Expand-Archive embed.zip -DestinationPath C:\pyembed
+          New-Item -ItemType Directory wheels | Out-Null
+          curl.exe -L --fail -o "wheels\$env:GDAL_WHEEL" "https://github.com/cgohlke/geospatial-wheels/releases/download/$env:WHEELS_RELEASE/$env:GDAL_WHEEL"
+
+      - name: "C: embeddable Python stops with a clear message"
+        shell: pwsh
+        run: python tools/ci_windows_checks.py embed C:\pyembed\python.exe "wheels\$env:GDAL_WHEEL"
+
+      - name: "D: python.org Python installs the wheel offline and converts a raster"
+        shell: pwsh
+        run: |
+          python -m venv C:\pyclean        # a clean Python with pip and nothing else
+          python tools/ci_windows_checks.py wheel C:\pyclean\Scripts\python.exe "wheels\$env:GDAL_WHEEL"
+
+  qgis:
+    if: github.event_name == 'workflow_dispatch' && inputs.qgis
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install QGIS LTR (official installer)
+        shell: pwsh
+        run: |
+          curl.exe -L --fail -o qgis.msi "https://download.qgis.org/downloads/$env:QGIS_MSI"
+          $p = Start-Process msiexec.exe -ArgumentList '/i', 'qgis.msi', '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { Write-Error "msiexec exit $($p.ExitCode)"; exit 1 }
+      - name: "B: the app finds the QGIS Python and its GDAL"
+        run: python tools/ci_windows_checks.py qgis

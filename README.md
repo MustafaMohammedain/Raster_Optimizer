@@ -87,13 +87,14 @@ only 45% smaller (lossless ZSTD). Sources that are already compressed save less.
 
 ## Visual Examples (Real-World Data)
 
-Whole-raster benchmarks across multi-gigabyte open-source GeoTIFFs covering all three Raster Optimizer data families (referenced by URL in [`tools/sample_rasters.json`](tools/sample_rasters.json); run `python tools/fetch_test_samples.py --tier ultra` to fetch them locally into `.gitignore`-protected `test_samples/`):
+Whole-raster benchmarks on large open GeoTIFFs: an orthophoto, a land-cover map and an elevation model. The drone orthophoto is listed in [`tools/sample_rasters.json`](tools/sample_rasters.json) (`python tools/fetch_test_samples.py --tier ultra` downloads it into the git-ignored `test_samples/`); the Christchurch data comes from `tools/download_showcase.cmd` and `tools/download_showcase_heavy.cmd`. The land-cover map is the NLCD 2021 CONUS release from USGS / MRLC, kept here as a measured result; it is no longer in the fetch list.
 
 | Dataset (Whole Raster) | Dimensions & Uncompressed Size | Before | After (Raster Optimizer) | Savings | Verification |
 |---|---|---|---|---|---|
 | **1.10-GP Drone Orthophoto** (`drone_ortho_1cm_gp`) | `30,999 × 35,552` (`1.10 GP`, `3.31 GB` raw BigTIFF, `1.0 cm/px`) | `3.31 GB` raw BigTIFF / `157.1 MB` OAM JPEG COG | `116.8 MB` WebP q75 COG (`166.5 MB` Auto-route JPEG q80) | **−96.5%** vs raw (**−25.6%** vs OAM JPEG) | Valid OGC COG, 7 overviews `[2..128]`, mask preserved, `37.83 dB` WebP / `46.79 dB` JPEG PSNR |
-| **Full-CONUS NLCD 2021 Land Cover** (`nlcd_conus_30m`) | `161,190 × 104,424` (`16.83 GP`, `16.83 GB` raw, `30 m/px`) | `16.83 GB` raw / `1.636 GB` USGS LZW COG | `1.621 GB` ZSTD COG (`effort=max`, sparse) | **−90.4%** vs raw (**−0.9%** vs USGS LZW, `78.4 s`) | **Bit-exact** (`0` mismatches across all `16.83B` pixels), exact NLCD palette & 11 NEAREST overviews |
-| **USGS 1 m Colorado LiDAR DEM** (`usgs_dem_1m_co`) | `10,012 × 10,012` (`100.2 MP`, `401.0 MB` raw, `1.0 m/px`) | `399.5 MB` Legacy LZW COG (no pred, no `LAYOUT=COG`) | `200.3 MB` Auto-route ZSTD COG (`pred 3`) | **−49.9%** vs USGS LZW (**−50.0%** vs raw, `1.44 s`; `LERC ±0.01 m` ~`71.9 MB` / **−82.0%**) | **Bit-exact** (`0.000 m` max diff across `99.46M` terrain cells; `0` NoData mismatches), valid OGC COG |
+| **Full-CONUS NLCD 2021 Land Cover** | `161,190 × 104,424` (`16.83 GP`, `16.83 GB` raw, `30 m/px`) | `16.83 GB` raw / `1.636 GB` USGS LZW COG | `1.621 GB` ZSTD COG (`effort=max`, sparse) | **−90.4%** vs raw (**−0.9%** vs USGS LZW, `78.4 s`) | **Bit-exact** (`0` mismatches across all `16.83B` pixels), exact NLCD palette & 11 NEAREST overviews |
+| **Christchurch 7.5 cm urban aerials** (8 × 8 LINZ tiles, `tools/download_showcase_heavy.cmd`) | `25,600 × 38,400` (`983 MP`, RGB + alpha, `7.5 cm/px`) | `3,750 MB` uncompressed GeoTIFF (tiles joined; LINZ's own copies are WebP COGs) | `229 MB` JPEG q80 COG (`2,481 MB` lossless ZSTD) | **−94%** in `44 s` (**−34%** lossless in `57 s`) | Valid COG, alpha → mask, `37.7 dB` PSNR on an 800 × 800 detail |
+| **Christchurch 1 m LiDAR DSM** (2 × 2 LINZ tiles) | `9,600 × 14,400` (`138 MP`, Float32, `1 m/px`) | `527 MB` uncompressed (tiles joined; LINZ's own copies are LERC COGs) | `165.5 MB` LERC ±1 cm COG (`417 MB` lossless ZSTD) | **−69%** in `6 s` (**−21%** lossless in `5 s`) | LERC: every pixel within 1 cm; ZSTD: lossless |
 
 ### 1. Whole 1.10-Gigapixel 1 cm Drone Orthophoto (`3.31 GB` Raw BigTIFF → `116.8 MB` WebP COG)
 
@@ -114,27 +115,48 @@ Processing the **entire contiguous United States** (`161,190 × 104,424`, `16.83
 
 ```powershell
 # Whole-CONUS lossless ZSTD COG with sparse empty-tile skipping
-python -m rasteropt --cli cog test_samples/nlcd_2021_conus_30m_palette.tif -c ZSTD --effort max --sparse
+python -m rasteropt --cli cog nlcd_2021_conus_30m_palette.tif -c ZSTD --effort max --sparse
 ```
 
-### 3. Whole 1-Meter USGS Colorado Front Range LiDAR DEM (`399.5 MB` Legacy LZW COG → `200.3 MB` Bit-Exact ZSTD COG)
+### 3. Christchurch 7.5 cm Urban Aerials (`3,750 MB` Uncompressed → `229 MB` JPEG COG)
 
-A full **`10 km × 10 km` 1 m LiDAR tile** of Colorado's South Platte / Front Range (`10,012 × 10,012`, `EPSG:26913`, `99.2%` valid terrain from `1,526–1,890 m`) distributed by USGS as a **legacy `LZW` (`predictor=1`, missing `LAYOUT=COG`) GeoTIFF** at **`399.5 MB`** was upgraded by **Auto-route** (`ZSTD`, floating-point `predictor=3`) into a **`200.3 MB`** verified OGC COG (**−49.9%** vs USGS LZW, halving storage) in **`1.44 s`**. Full-raster verification confirmed **`0.000000 m`** maximum elevation difference across all **99,462,082** terrain pixels and **0 mismatches** across all **778,062** `NoData` cells. For `±1 cm`-tolerant elevation workflows, **Codec Advisor** further identified `LERC+ZSTD (±0.01 m)` at an estimated **`~71.9 MB`** (**−82.0%** vs USGS LZW).
+LINZ publishes the 2023 Christchurch 7.5 cm photography on AWS as WebP-compressed COG tiles. An 8 × 8
+block of them (Hagley Park to Cathedral Square) was joined into one uncompressed `25,600 × 38,400`
+RGB + alpha GeoTIFF of **`3,750 MB`**: the form a photogrammetry export takes, and the form LINZ's
+download service uses for other 7.5 cm sets. It became a **`229 MB`** JPEG q80 COG
+(**−94%**) in **`44 s`**, with the alpha band kept as a transparency mask and Lanczos overviews.
+Lossless ZSTD gives **`2,481 MB`** (**−34%**) in `57 s` when every pixel must stay exact.
 
-![Whole 10 km x 10 km USGS 3DEP 1 m Colorado Front Range LiDAR DEM halved from 399.5 MB Legacy LZW COG to 200.3 MB bit-exact ZSTD COG in 1.44 s](docs/images/example-1m-lidar-dem.png)
+![Christchurch 7.5 cm urban aerial mosaic: 3,750 MB uncompressed GeoTIFF written as a 229 MB JPEG q80 COG, with an 800 x 800 px detail of the source and the output side by side](docs/images/example-christchurch-75mm-ortho.png)
 
 ```powershell
-# Bit-exact Auto-route optimization (Legacy LZW COG -> ZSTD + floating-point predictor 3 COG)
-python -m rasteropt --cli cog test_samples/usgs_3dep_1m_colorado_noncog_dem_f32.tif --auto-route
-
-# Benchmark lossless vs LERC+ZSTD tolerances on sample windows
-python -m rasteropt --cli bench test_samples/usgs_3dep_1m_colorado_noncog_dem_f32.tif --kind trial
-
-# Or write an error-bounded (±0.01 m) LERC+ZSTD COG directly
-python -m rasteropt --cli cog test_samples/usgs_3dep_1m_colorado_noncog_dem_f32.tif -c LERC_ZSTD --max-z-error 0.01
+# Rebuild the showcase data, then convert it
+tools\download_showcase.cmd & tools\download_showcase_heavy.cmd
+python -m rasteropt --cli cog "Christchurch ortho 7.5cm 2023 8x8 uncompressed.tif" -c JPEG -q 80
 ```
 
-*Open data attribution: 1.0 cm/px Kråkerøy Kirke orthophoto © Johannes Andersen via OpenAerialMap ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)); Contiguous US NLCD 2021 courtesy of USGS / MRLC (U.S. Public Domain, mirrored via `opengeos/datasets`); Colorado 1 m LiDAR DEM courtesy of the [U.S. Geological Survey 3DEP](https://www.usgs.gov/3d-elevation-program) (`CO_SoPlatteRiver_Lot2a_2013`, U.S. Public Domain).*
+### 4. Christchurch 1 m LiDAR DSM (`527 MB` Uncompressed → `165.5 MB` LERC ±1 cm COG)
+
+The matching 1 m LiDAR surface model (2 × 2 LINZ tiles, published as LERC COGs, joined into one
+uncompressed `9,600 × 14,400` Float32 GeoTIFF) went from
+**`527 MB`** uncompressed to **`165.5 MB`** with LERC+DEFLATE at a 1 cm max error (**−69%**, `6 s`), or
+to `417 MB` lossless with ZSTD + predictor 3.
+
+![Christchurch 1 m LiDAR DSM mosaic: 527.4 MB uncompressed Float32 written as a 165.5 MB LERC plus or minus 1 cm COG, or 417.0 MB lossless ZSTD](docs/images/example-christchurch-1m-dsm.png)
+
+```powershell
+python -m rasteropt --cli cog "Christchurch DSM 1m 2020-21 2x2 uncompressed.tif" -c LERC_DEFLATE --max-z-error 0.01
+```
+
+### Sources that are already compressed
+
+A source stored lossy holds far fewer bytes than its pixels, so writing it losslessly makes it
+**larger**. Measured on the same showcase run: the Cologne JPEG 2000 tiles (RGB + near-infrared,
+`26 MB`) became `231 MB` as lossless ZSTD (**+783%**), and the LINZ LERC DEMs doubled (`39 MB` → `80 MB`).
+The app now warns about this in the queue ("May grow", and a ▲ on a size estimate above the source)
+before anything runs; pick Lossy (LERC for elevation: `39 MB` → `26 MB` at ±1 cm), or keep the source.
+
+*Open data attribution: 1.0 cm/px Kråkerøy Kirke orthophoto © Johannes Andersen via OpenAerialMap ([CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)); Contiguous US NLCD 2021 courtesy of USGS / MRLC (U.S. Public Domain); Christchurch 2023 urban aerials and 2020–21 LiDAR sourced from LINZ ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); Cologne orthophotos © Geobasis NRW (Datenlizenz Deutschland Zero 2.0).*
 
 ## Safe by design
 

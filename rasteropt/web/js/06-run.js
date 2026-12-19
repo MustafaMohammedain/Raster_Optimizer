@@ -32,6 +32,9 @@ function runChecks() {
   } else if (f.mode === 'cog' && f.clip_enabled && !(f.clip_path || '').trim()) {
     blocker = 'Select a clip polygon file';
     hints.push({ cls: 'warn', msg: 'Select a vector file for Clip mask.' });
+  } else if (!f.auto_route && !f.type_chosen) {
+    blocker = 'Choose Lossless or Lossy under Compression type';
+    hints.push({ cls: 'warn', msg: 'Choose Lossless or Lossy under Compression type.' });
   } else if (!f.auto_route && LERC.has(f.compression) && f.max_z_error !== '' && (!isFinite(Number(f.max_z_error)) || Number(f.max_z_error) < 0)) {
     blocker = 'Enter a non-negative LERC max error';
     hints.push({ cls: 'warn', msg: 'LERC max error must be 0 (lossless) or greater.' });
@@ -60,10 +63,8 @@ function renderRunState() {
   }
 
   let badFiles = 0;
-  if (!f.auto_route) {
-    for (const x of S.files) {
-      if (!x.isdir && fileIssues(S.finfo[fkey(x.path)]).some(i => i.lvl === 'err')) badFiles++;
-    }
+  for (const x of S.files) {
+    if (!x.isdir && !formFor(x.path).auto_route && fileIssues(S.finfo[fkey(x.path)], x.path).some(i => i.lvl === 'err')) badFiles++;
   }
   if (badFiles && !blocker) {
     hints.push({
@@ -119,24 +120,59 @@ async function startBatch(overrideFiles = null) {
       const ok = await ask('Cancel batch?', '<p>Stop after the current GDAL step finishes?</p>', 'Cancel batch', true, 'Keep running');
       if (!ok) return;
     }
+    S.runPlan = []; savePlan();    // the setting groups not started yet are dropped too
     api('/api/cancel', {}).catch(e => toast(e.message, 'err'));
     return;
   }
-  const files = overrideFiles || S.files.filter(x => !x.isdir).map(x => x.path);
-  const folders = overrideFiles ? [] : S.files.filter(x => x.isdir).map(x => x.path);
-  const cfg = effectiveCfg({ input_files: files, input_folders: folders });
-  S.lastJobCfg = { ...cfg };
-  S.runEst = {};                 // estimates this batch starts with, to compare with the real sizes
+  storeOwn();
+  // the queue items to run (all, or the ones asked for: one raster, a retry, the auto-run of new files)
+  const want = overrideFiles ? new Set(overrideFiles.map(fkey)) : null;
+  let items = want
+    ? overrideFiles.map(p => S.files.find(x => fkey(x.path) === fkey(p)) || { path: p, isdir: false })
+    : S.files;
+  // rasters their codec cannot write (or outside the clip) are left out instead of failing in the run
+  const blocked = items.filter(x => !x.isdir && blockedFile(x));
+  if (blocked.length) {
+    items = items.filter(x => !blocked.includes(x));
+    const names = blocked.slice(0, 3).map(x => baseName(x.path)).join(', ') + (blocked.length > 3 ? ', …' : '');
+    toast(items.length
+      ? `Skipped ${blocked.length} raster${blocked.length === 1 ? '' : 's'} these settings cannot write: ${names}`
+      : `Nothing to run: the settings cannot write ${names}. See the status column.`, items.length ? 'info' : 'err');
+  }
+  if (!items.length) return;
+  // rasters with the same settings run as one engine batch; the batches run one after another
+  const groups = runGroups(items);
+  S.runPlan = groups.slice(1);
+  S.chainResults = [];
+  S.runEst = {};                 // estimates this run starts with, to compare with the real sizes
   for (const [k, v] of Object.entries(S.dryByFile)) if (!S.dryStale && v.status === 'ok') S.runEst[k] = v.est_bytes;
-  // files already queued when a batch starts are not "new files" for the queue
-  // button, also when this batch runs only some of them (retry / auto-run)
-  S.runSet = new Set([...files, ...S.files.filter(x => !x.isdir).map(x => x.path)].map(fkey));
-  S.logSince = 0;
+  // what each raster is run with, frozen for the queue's Output plan until the run ends
+  S.runForms = {};
+  for (const g of groups) for (const p of g.files) S.runForms[fkey(p)] = { ...g.form };
+  savePlan();
+  // files already queued when a run starts are not "new files" for the queue
+  // button, also when this run covers only some of them (one raster, retry, auto-run)
+  S.runSet = new Set([...items.filter(x => !x.isdir).map(x => x.path),
+                      ...S.files.filter(x => !x.isdir).map(x => x.path)].map(fkey));
   $('#log').textContent = '';
+  await startGroup(groups[0], groups.length);
+}
+
+// One engine batch: the rasters of one settings group.
+async function startGroup(g, total = 0) {
+  const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders }, g.form);
+  S.lastJobCfg = { ...cfg };
+  for (const p of g.files) S.runSet.add(fkey(p));
+  S.logSince = 0;
+  if (total > 1 || S.chainResults.length) {
+    const n = g.files.length + g.folders.length;
+    appendLog($('#log'), [`── Settings group: ${n} item${n === 1 ? '' : 's'}, ${g.form.auto_route ? 'Auto-route' : codecLabel(g.form.compression)}`
+      + `${S.runPlan.length ? ` (${S.runPlan.length} more group${S.runPlan.length === 1 ? '' : 's'} after this)` : ''} ──`]);
+  }
   try {
-    await api('/api/run', { cfg, form: S.form });
+    await api('/api/run', { cfg, form: batchForm() });
     pollOnce();
-  } catch (e) { toast(e.message, 'err'); }
+  } catch (e) { S.runPlan = []; savePlan(); toast(e.message, 'err'); }
 }
 
 // What the size estimate said before the batch, next to the real size: "est. 120 MB (+3.1%)".

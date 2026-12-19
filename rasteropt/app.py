@@ -794,6 +794,8 @@ class AppState:
         self.engine = None
         self.engine_checked = False
         self.bench = None
+        self.estimate_procs = set()       # running size estimates, stopped when a batch starts
+        self.estimate_lock = threading.Lock()
         self.deps = DepsManager(self)
         self.last_ping = time.time()
         self.seen_page = False
@@ -953,6 +955,7 @@ class AppState:
             self.save_form(form)                    # the page's own settings, as shown
         else:
             self.save_form(cfg, from_run=True)
+        self.stop_estimates()               # the batch needs the disk and CPU, not the estimate
         self.job = Job(self.engine, cfg)
 
     def start_bench(self, cfg):
@@ -978,7 +981,17 @@ class AppState:
                     total_bytes=sum(file_size_bytes(f) for f in files),
                     files=[dict(path=f, size_bytes=file_size_bytes(f)) for f in files[:2000]])
 
-    def _engine_json(self, flag, payload, marker, what, timeout=600):
+    def stop_estimates(self):
+        """Stop size estimates still running (they read the same files a batch is about to read)."""
+        with self.estimate_lock:
+            procs = list(self.estimate_procs)
+        for proc in procs:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def _engine_json(self, flag, payload, marker, what, timeout=600, track=False):
         if not self.engine:
             raise AppError("No GDAL engine selected. Open the GDAL engine window.")
         tmp = tempfile.mkdtemp(prefix="rasteropt_req_")
@@ -986,13 +999,24 @@ class AppState:
         with open(cfg_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
         cmd, env = engine.worker_cmd(self.engine, flag, cfg_path)
+        proc = None
         try:
-            res = subprocess.run(cmd, capture_output=True, timeout=timeout, env=env,
-                                 stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                    stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+            if track:
+                with self.estimate_lock:
+                    self.estimate_procs.add(proc)
+            stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
             raise AppError(what + " timed out.")
         finally:
+            if track and proc is not None:
+                with self.estimate_lock:
+                    self.estimate_procs.discard(proc)
             shutil.rmtree(tmp, ignore_errors=True)
+        res = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
         out = res.stdout.decode("utf-8", "replace")
         for line in out.splitlines():
             if line.startswith(marker):
@@ -1000,6 +1024,8 @@ class AppState:
                 if isinstance(data, dict) and data.get("error"):
                     raise AppError(data["error"])
                 return data
+        if track and self._busy():
+            raise AppError(what + " stopped: a batch started.")
         raise AppError(what + " failed:\n" + (res.stderr.decode("utf-8", "replace") or out)[-800:])
 
     def inspect(self, paths):
@@ -1051,7 +1077,7 @@ class AppState:
 
     def estimate(self, cfg):
         """Size estimate by grid sampling (estimator.estimate_output), with the disk check."""
-        res = self._engine_json("--estimate", cfg or {}, "@@ESTIMATE@@", "Size estimate", timeout=300)
+        res = self._engine_json("--estimate", cfg or {}, "@@ESTIMATE@@", "Size estimate", timeout=300, track=True)
         return res
 
     def dry_run(self, cfg):

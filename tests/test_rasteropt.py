@@ -332,16 +332,27 @@ print('CREATED_OK')
         out_gt = os.path.join(self.tmp, "lerc_gtiff")
         rc2, log2, rows2 = self._worker(dict(
             mode="compress", input_files=[self.dem], output_folder=out_gt,
-            compression=comp_codec, max_z_error=0.0, zlevel=6, overviews=True,
+            compression=comp_codec, max_z_error=0.01, zlevel=6, overviews=True,
         ))
         self.assertEqual(rc2, 0, log2)
         self.assertEqual(rows2[0]["status"], "OK", log2)
-        self.assertIn("MAX_Z_ERROR=0", rows2[0]["options"])
+        self.assertIn("MAX_Z_ERROR=0.01", rows2[0]["options"])
         rc_i2, log_i2, _ = self._worker({"paths": [rows2[0]["output"]]}, "--inspect")
         self.assertEqual(rc_i2, 0, log_i2)
         rep2 = json.loads(log_i2.split("@@INSPECT@@", 1)[1].splitlines()[0])[0]
         self.assertEqual(rep2["compression"], comp_codec, rep2)
-        self.assertIn(rep2.get("max_z_error"), (None, "0"), rep2)
+
+        # Lossless LERC on float data is written with a lossless float codec instead
+        # (tests/test_lossless_lerc.py covers the rule in detail).
+        out_ll = os.path.join(self.tmp, "lerc_lossless")
+        rc3, log3, rows3 = self._worker(dict(
+            mode="compress", input_files=[self.dem], output_folder=out_ll,
+            compression=comp_codec, max_z_error=0.0, zlevel=6,
+        ))
+        self.assertEqual(rc3, 0, log3)
+        self.assertEqual(rows3[0]["status"], "OK", log3)
+        self.assertIn("barely compresses", log3)
+        self.assertNotIn("COMPRESS=LERC", rows3[0]["options"])
 
     def test_bench_trial(self):
         rc, log, rows = self._worker(dict(mode="bench", bench="trial", path=self.rgb, sample=1024, spread=True))

@@ -187,6 +187,13 @@ function showConnLost(expired) {
   if (b) b.onclick = () => { b.disabled = true; b.textContent = 'Connecting…'; pollOnce(); };
 }
 
+// Results of a run's earlier setting groups and of the current one, one entry per raster.
+function mergeResults(a, b) {
+  const m = new Map();
+  for (const r of [...(a || []), ...(b || [])]) m.set(`${r.mode}|${r.input || r.output}`, r);
+  return [...m.values()];
+}
+
 async function pollOnce() {
   clearTimeout(_pollTimer);
   try {
@@ -212,7 +219,8 @@ async function pollOnce() {
 
     if (d.pending_paths?.length) addPaths(d.pending_paths);
 
-    S.job = d.job;
+    // a run of several setting groups: the results of the groups already done stay listed
+    S.job = d.job && S.chainResults.length ? { ...d.job, results: mergeResults(S.chainResults, d.job.results) } : d.job;
     if (d.job) {
       if (d.job.line_count < S.logSince) {          // a different (reattached) batch: start over
         S.logSince = 0;
@@ -232,13 +240,29 @@ async function pollOnce() {
     const nowAct = jobActive();
     if (_prevActive && !nowAct && S.job) {
       const okN = (S.job.results || []).filter(r => r.status === 'OK').length;
-      const totN = S.job.file_count || (S.job.results || []).length;
+      // a run of several setting groups counts all of them
+      const totN = S.chainResults.length ? (S.job.results || []).length : (S.job.file_count || (S.job.results || []).length);
       const failN = (S.job.results || []).filter(r => !['OK', 'SKIPPED', 'SKIPPED_LARGER'].includes(r.status)).length;
-      if (S.job.state === 'done') toast(`Batch complete: ${okN}/${totN} file${totN === 1 ? '' : 's'}.`, 'ok');
-      else if (S.job.state === 'partial') toast(`Batch finished: ${okN} of ${totN} done, ${failN} failed — see Results.`, 'err');
-      else if (S.job.state === 'failed') toast('Batch failed — see the Log tab.', 'err');
+      const more = S.runPlan.length && ['done', 'partial'].includes(S.job.state);   // another group follows: no toast yet
+      if (!more) {
+        if (S.job.state === 'done') toast(`Batch complete: ${okN}/${totN} file${totN === 1 ? '' : 's'}.`, 'ok');
+        else if (S.job.state === 'partial') toast(`Batch finished: ${okN} of ${totN} done, ${failN} failed — see Results.`, 'err');
+        else if (S.job.state === 'failed') toast('Batch failed — see the Log tab.', 'err');
+      }
       let chained = false;
-      if (S.queueNext) {
+      if (S.runPlan.length && ['done', 'partial'].includes(S.job.state)) {
+        // next settings group of this run
+        S.chainResults = [...(S.job.results || [])];
+        const next = S.runPlan.shift();
+        savePlan();
+        startGroup(next);
+        chained = true;
+      } else {
+        S.runPlan = [];             // the run ended, was cancelled or failed: nothing left to start
+        S.runForms = {};
+        savePlan();
+      }
+      if (!chained && S.queueNext) {
         const extra = S.files.filter(x => !x.isdir && !S.runSet.has(fkey(x.path))).map(x => x.path);
         S.queueNext = false;
         // only after a batch that ran to its end - not after Cancel or a batch error

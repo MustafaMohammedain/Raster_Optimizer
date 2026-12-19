@@ -14,7 +14,7 @@ CODECS = [("AUTO", "Auto-route (a codec for each raster, by its data type)"),
           ("LERC_ZSTD", "LERC + ZSTD (elevation / scientific, fast)")]
 PREDICTORS = [("auto", "Auto (by data type)"), ("1", "None (1)"), ("2", "Horizontal (2)"),
               ("3", "Floating point (3)")]
-OVR_RESAMPLING = ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC"]
+OVR_RESAMPLING = ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"]   # new ones go last: saved models use positions
 
 
 class CompressGeoTiff(EngineAlgorithm):
@@ -23,6 +23,7 @@ class CompressGeoTiff(EngineAlgorithm):
     ZSTD_LEVEL = "ZSTD_LEVEL"
     QUALITY = "QUALITY"
     MAX_Z_ERROR = "MAX_Z_ERROR"
+    KEEP_LOSSLESS_LERC = "KEEP_LOSSLESS_LERC"
     PREDICTOR = "PREDICTOR"
     TILED = "TILED"
     BLOCKSIZE = "BLOCKSIZE"
@@ -67,6 +68,10 @@ class CompressGeoTiff(EngineAlgorithm):
         self.addParameter(QgsProcessingParameterNumber(
             self.MAX_Z_ERROR, "LERC max error per pixel (0 = lossless)",
             double_type(), 0.0, minValue=0.0))
+        self.addParameter(advanced(QgsProcessingParameterBoolean(
+            self.KEEP_LOSSLESS_LERC,
+            "Keep LERC at max error 0 for float rasters (default: written as ZSTD with predictor 3, about half the size)",
+            False)))
         self.addParameter(QgsProcessingParameterEnum(self.PREDICTOR, "Predictor (DEFLATE, ZSTD, LZW)",
                                                      [t for _, t in PREDICTORS], defaultValue=0))
         self.addParameter(QgsProcessingParameterBoolean(self.TILED, "Tiled", True))
@@ -92,6 +97,7 @@ class CompressGeoTiff(EngineAlgorithm):
             zstd_level=self.parameterAsInt(parameters, self.ZSTD_LEVEL, context),
             jpeg_quality=self.parameterAsInt(parameters, self.QUALITY, context),
             max_z_error=self.parameterAsDouble(parameters, self.MAX_Z_ERROR, context),
+            keep_lossless_lerc=self.parameterAsBool(parameters, self.KEEP_LOSSLESS_LERC, context),
             predictor=PREDICTORS[self.parameterAsEnum(parameters, self.PREDICTOR, context)][0],
             tiled=self.parameterAsBool(parameters, self.TILED, context),
             blocksize=BLOCKSIZES[self.parameterAsEnum(parameters, self.BLOCKSIZE, context)],

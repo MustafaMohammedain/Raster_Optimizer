@@ -1,8 +1,8 @@
-"""Pure-Python renderer for the Raster Optimizer logo: SVG + Windows icon (.ico).
+"""Pure-Python renderer for the Raster Optimizer logo: SVG, PNG, and Windows icon (.ico).
 
-The mark is BA1-B (Stream Pyramid) in the GeoTools palette (#b6c0cb silver
-and #fa1228 crimson): a rounded framing corner, inward clamp arrows, a 2x2
-isometric tiled crown over overview chevrons, and bottom-right streaming arcs.
+The mark is the Stream Pyramid in the GeoTools palette (#b6c0cb silver and
+#fa1228 crimson): top-left streaming arcs, inward clamp arrows, a 3x3 isometric
+tiled crown over overview chevrons, and a bottom-right inward silver corner.
 Shapes are drawn with signed-distance anti-aliasing and layer-union blending.
 No third-party packages are needed.
 """
@@ -12,38 +12,66 @@ import zlib
 from pathlib import Path
 
 RED = (0xFA, 0x12, 0x28)        # GeoTools crimson: tiles, clamp arrows, streaming arcs
-GREY = (0xB6, 0xC0, 0xCB)       # GeoTools cool silver: framing corner & overview pyramid
+GREY = (0xB6, 0xC0, 0xCB)       # GeoTools cool silver: overview pyramid & bottom-right corner
+
+
+def _tile_specs(n=3, cx=31.8, cy=23.2, half_w=16.0, gap=0.115):
+    """Centers and half-diagonals (tcx, tcy, hx, hy) for an n x n isometric tile crown."""
+    half_h = half_w / 2.0
+    step = (1.0 - (n - 1) * gap) / n
+    hx = step * half_w
+    hy = step * half_h
+    tiles = []
+    for i in range(n):
+        u_mid = i * (step + gap) + step * 0.5
+        for j in range(n):
+            v_mid = j * (step + gap) + step * 0.5
+            tcx = cx + (u_mid - v_mid) * half_w
+            tcy = cy - half_h + (u_mid + v_mid) * half_h
+            tiles.append((tcx, tcy, hx, hy))
+    return tiles
+
+
+_TILES = _tile_specs()
+
+
+def _fmt(v):
+    return "{:.2f}".format(v).rstrip("0").rstrip(".")
 
 
 def svg_text(size=64):
-    """The BA1-B Stream Pyramid logo as SVG."""
+    """The Stream Pyramid logo as SVG."""
     dims = "" if size == 64 else ' width="{s}" height="{s}"'.format(s=size)
+    polys = "\n".join(
+        '    <polygon points="{x},{t} {r},{y} {x},{b} {l},{y}"/>'.format(
+            x=_fmt(tcx), y=_fmt(tcy),
+            t=_fmt(tcy - hy), r=_fmt(tcx + hx), b=_fmt(tcy + hy), l=_fmt(tcx - hx),
+        )
+        for tcx, tcy, hx, hy in _TILES
+    )
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"{dims}'
         ' role="img" aria-label="Raster Optimizer">\n'
         '  <title>Raster Optimizer</title>\n'
-        '  <path d="M8 21 V11 Q8 8 11 8 H21" fill="none" stroke="#b6c0cb"'
-        ' stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>\n'
+        '  <g fill="none" stroke="#fa1228" stroke-width="3.7" stroke-linecap="round">\n'
+        '    <path d="M8 19.8 A12.4 12.4 0 0 1 19.8 8"/>\n'
+        '    <path d="M13.9 19.8 A6.3 6.3 0 0 1 19.8 13.9"/>\n'
+        '  </g>\n'
         '  <path d="M56 8 L47.5 16.5 M47.5 9.5 V16.5 H54.5'
         ' M8 56 L16.5 47.5 M16.5 54.5 V47.5 H9.5" fill="none" stroke="#fa1228"'
         ' stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>\n'
         '  <g fill="none" stroke="#b6c0cb" stroke-width="4.3"'
         ' stroke-linecap="round" stroke-linejoin="round">\n'
-        '    <path d="M15.5 30 L30.5 37.5 L45.5 30"/>\n'
-        '    <path d="M18.5 39 L30.5 45 L42.5 39"/>\n'
+        '    <path d="M16.8 31.2 L31.8 38.7 L46.8 31.2"/>\n'
+        '    <path d="M19.8 40.2 L31.8 46.2 L43.8 40.2"/>\n'
         '  </g>\n'
-        '  <g fill="#fa1228" stroke="#fa1228" stroke-width="0.7" stroke-linejoin="round">\n'
-        '    <polygon points="30.5,14.35 36.7,17.45 30.5,20.55 24.3,17.45"/>\n'
-        '    <polygon points="39.6,18.9 45.8,22 39.6,25.1 33.4,22"/>\n'
-        '    <polygon points="21.4,18.9 27.6,22 21.4,25.1 15.2,22"/>\n'
-        '    <polygon points="30.5,23.45 36.7,26.55 30.5,29.65 24.3,26.55"/>\n'
+        '  <g fill="#fa1228" stroke="#fa1228" stroke-width="0.45" stroke-linejoin="round">\n'
+        '{polys}\n'
         '  </g>\n'
-        '  <g fill="none" stroke="#fa1228" stroke-width="3.9" stroke-linecap="round">\n'
-        '    <path d="M41.5 56 A15.5 15.5 0 0 1 56 41.5"/>\n'
-        '    <path d="M48.9 56 A8.2 8.2 0 0 1 56 48.9"/>\n'
-        '  </g>\n'
+        '  <path d="M46.5 56 V49.2 Q46.5 46.5 49.2 46.5 H56" fill="none" stroke="#b6c0cb"'
+        ' stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>\n'
         '</svg>\n'
-    ).format(dims=dims)
+    ).format(dims=dims, polys=polys)
 
 
 def _png_bytes(width, height, rgba):
@@ -131,18 +159,21 @@ def _quad_segments(p0, p1, p2, hw, steps=4):
 
 
 _SILVER_PRIMS = [
-    # Top-left L-bracket: M8 21 V11 Q8 8 11 8 H21 (stroke-width 4.6 -> hw 2.3)
-    _make_seg(8.0, 21.0, 8.0, 11.0, 2.3),
-    *_quad_segments((8.0, 11.0), (8.0, 8.0), (11.0, 8.0), 2.3, steps=4),
-    _make_seg(11.0, 8.0, 21.0, 8.0, 2.3),
     # Overview chevrons (stroke-width 4.3 -> hw 2.15)
-    _make_seg(15.5, 30.0, 30.5, 37.5, 2.15),
-    _make_seg(30.5, 37.5, 45.5, 30.0, 2.15),
-    _make_seg(18.5, 39.0, 30.5, 45.0, 2.15),
-    _make_seg(30.5, 45.0, 42.5, 39.0, 2.15),
+    _make_seg(16.8, 31.2, 31.8, 38.7, 2.15),
+    _make_seg(31.8, 38.7, 46.8, 31.2, 2.15),
+    _make_seg(19.8, 40.2, 31.8, 46.2, 2.15),
+    _make_seg(31.8, 46.2, 43.8, 40.2, 2.15),
+    # Bottom-right inward L-arrow: M46.5 56 V49.2 Q46.5 46.5 49.2 46.5 H56 (stroke-width 4.5 -> hw 2.25)
+    _make_seg(46.5, 56.0, 46.5, 49.2, 2.25),
+    *_quad_segments((46.5, 49.2), (46.5, 46.5), (49.2, 46.5), 2.25, steps=8),
+    _make_seg(49.2, 46.5, 56.0, 46.5, 2.25),
 ]
 
 _RED_PRIMS = [
+    # Top-left streaming waves (stroke-width 3.7 -> hw 1.85)
+    _make_arc(8.0, 19.8, 19.8, 8.0, 12.4, 1.85),
+    _make_arc(13.9, 19.8, 19.8, 13.9, 6.3, 1.85),
     # Upper-right & lower-left inward clamp arrows (stroke-width 4.4 -> hw 2.2)
     _make_seg(56.0, 8.0, 47.5, 16.5, 2.2),
     _make_seg(47.5, 9.5, 47.5, 16.5, 2.2),
@@ -150,14 +181,8 @@ _RED_PRIMS = [
     _make_seg(8.0, 56.0, 16.5, 47.5, 2.2),
     _make_seg(16.5, 54.5, 16.5, 47.5, 2.2),
     _make_seg(16.5, 47.5, 9.5, 47.5, 2.2),
-    # 2x2 isometric diamond crown (stroke-width 0.7 -> rr 0.35)
-    _make_rhombus(30.5, 17.45, 6.2, 3.1, 0.35),
-    _make_rhombus(39.6, 22.0, 6.2, 3.1, 0.35),
-    _make_rhombus(21.4, 22.0, 6.2, 3.1, 0.35),
-    _make_rhombus(30.5, 26.55, 6.2, 3.1, 0.35),
-    # Bottom-right streaming waves (stroke-width 3.9 -> hw 1.95)
-    _make_arc(41.5, 56.0, 56.0, 41.5, 15.5, 1.95),
-    _make_arc(48.9, 56.0, 56.0, 48.9, 8.2, 1.95),
+    # 3x3 isometric diamond crown (stroke-width 0.45 -> rr 0.225)
+    *(_make_rhombus(tcx, tcy, hx, hy, 0.225) for tcx, tcy, hx, hy in _TILES),
 ]
 
 
@@ -238,6 +263,20 @@ def write_svg(path=None):
     return target
 
 
+def write_docs_svg(path=None):
+    target = Path(path) if path else Path(__file__).resolve().parent.parent / "docs" / "assets" / "img" / "logo.svg"
+    target.write_text(svg_text(), encoding="utf-8")
+    return target
+
+
+def write_png(path=None, size=1024):
+    target = Path(path) if path else Path(__file__).resolve().parent.parent / "qgis" / "raster_optimizer" / "icon.png"
+    target.write_bytes(logo_png(size))
+    return target
+
+
 if __name__ == "__main__":
     print("Wrote", write_svg())
+    print("Wrote", write_docs_svg())
     print("Wrote", write_ico())
+    print("Wrote", write_png())

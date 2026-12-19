@@ -5,8 +5,9 @@
 // ── Form, Presets, Settings Dot, Whispers & Preview ──────────────────────────
 let _saveTimer = null;
 function scheduleSaveForm() {
+  storeOwn();                       // a raster's own settings are kept in the page, not saved as the batch's
   clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(() => api('/api/settings', { form: S.form }).catch(() => {}), 350);
+  _saveTimer = setTimeout(() => api('/api/settings', { form: batchForm() }).catch(() => {}), 350);
 }
 
 function markDryRunStale() {
@@ -16,12 +17,14 @@ function markDryRunStale() {
 
 // Same rule as the engine (rasteropt/common.py route_codec): a 4th band is
 // only transparency when it is marked as alpha - RGB + NIR stays lossless.
-function routedCodecFor(inf) {
+function routedCodecFor(inf, form = S.form) {
   if (!inf || !inf.ok) return null;
   const zstdOk = !S.engine || !!S.engine.zstd;
   if (inf.has_color_table || inf.nbits === 1) return 'DEFLATE';
-  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return zstdOk ? 'ZSTD' : 'DEFLATE';
-  if (inf.dtype === 'Byte' && (inf.bands === 3 || (inf.bands === 4 && inf.alpha_last && !inf.alpha_suspect))) return 'JPEG';
+  // DEMs: LERC within 1 cm when Lossy is chosen, otherwise lossless (same rule as common.route_codec)
+  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return form.quality_mode === 'lossy' ? 'LERC_DEFLATE' : (zstdOk ? 'ZSTD' : 'DEFLATE');
+  if (form.quality_mode !== 'lossless' && inf.dtype === 'Byte'
+      && (inf.bands === 3 || (inf.bands === 4 && inf.alpha_last && !inf.alpha_suspect))) return 'JPEG';
   return zstdOk ? 'ZSTD' : 'DEFLATE';
 }
 
@@ -62,6 +65,9 @@ function lercSupported(comp, isCog, eng) {
 function syncFormToDom() {
   const f = S.form;
   const setSeg = (sel, val) => $$(sel + ' button').forEach(b => b.classList.toggle('on', String(b.dataset.v) === String(val)));
+  // the Lossless / Lossy switch follows the chosen codec; with Auto-route it is the user's own choice
+  if (!f.auto_route && f.type_chosen) f.quality_mode = qualityOf(f.compression, f.max_z_error);
+  setSeg('#segQual', (f.type_chosen || f.auto_route) ? (f.quality_mode || 'lossless') : '');
   setSeg('#segComp', f.compression);
   setSeg('#segEffort', f.effort);
 
@@ -104,13 +110,29 @@ function renderFormVisibility() {
   const auto = !!f.auto_route;
 
   const eng = S.engine;
-  $('#btnCompZstd').disabled = !!(eng && !eng.zstd);
-  $('#btnCompWebp').disabled = !!(eng && !(isCog ? eng.cog_webp : eng.webp));
-  $('#btnCompLerc').disabled = !!(eng && !lercSupported('LERC', isCog, eng));
-  $('#btnCompLercDeflate').disabled = !!(eng && !lercSupported('LERC_DEFLATE', isCog, eng));
-  $('#btnCompLercZstd').disabled = !!(eng && !lercSupported('LERC_ZSTD', isCog, eng));
+  // a codec is off when this GDAL cannot write it, or when it cannot write any of the rasters
+  // the panel is for (e.g. JPEG / WebP on a Float32 DSM); "partly" when only some of them
+  const engOk = v => !eng || ({
+    ZSTD: !!eng.zstd, WEBP: !!(isCog ? eng.cog_webp : eng.webp),
+    LERC: lercSupported('LERC', isCog, eng), LERC_DEFLATE: lercSupported('LERC_DEFLATE', isCog, eng),
+    LERC_ZSTD: lercSupported('LERC_ZSTD', isCog, eng),
+  }[v] ?? true);
+  const targets = codecTargets();
+  $$('#segComp button').forEach(b => {
+    const v = b.dataset.v;
+    if (b.dataset.tip === undefined) b.dataset.tip = b.title || '';
+    const bad = targets.filter(t => !codecFits(v, t.path, t.inf));
+    const none = targets.length > 0 && bad.length === targets.length;
+    b.disabled = !engOk(v) || none;
+    b.classList.toggle('partly', bad.length > 0 && !none);
+    const dt = [...new Set(bad.map(t => t.inf.dtype + (t.inf.has_color_table ? ' palette' : '')))].join(', ');
+    b.title = !engOk(v) ? 'Not available in this GDAL build'
+      : none ? `Cannot write ${dt} rasters`
+      : bad.length ? `Not for ${bad.length} of ${targets.length} rasters (${dt}): those are skipped`
+      : b.dataset.tip;
+  });
   $('#preDemSub').textContent = (eng && !eng.zstd) ? 'DEFLATE · Float P3' : 'ZSTD · Float P3';
-  $('#presetRail [data-preset="dem"]').title = 'DEM / DSM · ' + $('#preDemSub').textContent;
+  $('#presetRail [data-preset="dem"]').title = 'DEM / DSM, lossless: ' + $('#preDemSub').textContent;
   for (const [k, d] of Object.entries(PRESET_DESC[isCog ? 'cog' : 'compress'])) {
     const b = $(`#presetRail [data-preset="${k}"]`);
     if (b) { b.querySelector('small').textContent = d; b.title = d; }
@@ -119,13 +141,50 @@ function renderFormVisibility() {
   $('#btnAutoRoute').classList.toggle('on', auto);
   $('#btnAutoRoute').setAttribute('aria-pressed', auto);
   $('#autoRouteBanner').hidden = !auto;
+  // Compression type first: until Lossless or Lossy is chosen the codec settings stay locked,
+  // and the presets show only those of the chosen type
+  const chosen = !!f.type_chosen || auto;
+  $('#cardComp').classList.toggle('type-pending', !chosen);
+  $('#qualWhisper').textContent = chosen ? '' : 'Choose Lossless or Lossy first: the codecs and presets follow from it';
+  $$('#presetRail [data-preset]').forEach(b => {
+    const p = PRESETS[b.dataset.preset];
+    const lercOff = LERC.has((p[isCog ? 'cog' : 'compress'] || p.cog).compression) && eng && !lercSupported('LERC_DEFLATE', isCog, eng);
+    // presets appear once Lossless or Lossy is chosen (Auto-route too: it routes by that choice)
+    b.hidden = !chosen || (b.dataset.q && b.dataset.q !== f.quality_mode) || lercOff;
+  });
+  $('#presetHint').hidden = chosen;
+  $('#presetRail').hidden = !chosen;
+  // the level behind Fast / Balanced / Smallest for this codec
+  const lv = EFFORT_LEVELS[comp];
+  $$('#segEffort button').forEach(b => {
+    const txt = (!auto && lv) ? `level ${lv[b.dataset.v]}` : '';
+    const sm = b.querySelector('.lvl'); if (sm) sm.textContent = txt;
+    b.title = txt ? `${codecLabel(comp)} ${txt}` : '';
+  });
+  $('#autoRgbRule').textContent = f.quality_mode === 'lossless' ? 'RGB / RGBA → ZSTD (lossless)' : 'RGB / RGBA → JPEG';
   $('#rowCodec').style.display = auto ? 'none' : '';
+
+  // codec buttons: the chosen Lossless / Lossy group, the advanced ones only when asked for
+  // (or when the current codec is one of them, so a preset or the Advisor never hides it)
+  const grp = CODEC_GROUPS[f.quality_mode] || CODEC_GROUPS.lossless;
+  const advOn = !!f.adv_codecs || grp.adv.includes(comp);
+  $$('#segComp button').forEach(b => {
+    const v = b.dataset.v;
+    b.style.display = (grp.main.includes(v) || (advOn && grp.adv.includes(v))) ? '' : 'none';
+  });
+  $('#chkAdvCodecs').checked = advOn;
 
   $('#rowEffort').style.display = (isCog && (auto || comp === 'DEFLATE' || comp === 'ZSTD' || comp === 'LERC_DEFLATE' || comp === 'LERC_ZSTD')) ? '' : 'none';
   $('#rowZlevel').style.display = (!isCog && (auto || comp === 'DEFLATE' || comp === 'LERC_DEFLATE')) ? '' : 'none';
   $('#rowZstdLevel').style.display = (!isCog && (auto || comp === 'ZSTD' || comp === 'LERC_ZSTD')) ? '' : 'none';
   $('#rowQuality').style.display = (auto || isLossy) ? '' : 'none';
-  $('#rowMaxZError').style.display = (!auto && isLerc) ? '' : 'none';
+  // LERC: the max error belongs to Lossy; in Lossless it is 0 and only "Keep LERC" is offered
+  $('#rowMaxZError').style.display = (!auto && isLerc && f.quality_mode === 'lossy') ? '' : 'none';
+  $$('#mzeChips button').forEach(b => { b.style.display = Number(b.dataset.val) === 0 ? 'none' : ''; });
+  $('#rowKeepLerc').style.display = (!auto && isLerc && f.quality_mode === 'lossless') ? '' : 'none';
+  $('#keepLercWhisper').textContent = f.keep_lossless_lerc
+    ? 'Float rasters stay LERC: about 2x the size of ZSTD, same pixels'
+    : 'Float rasters are written as ZSTD/DEFLATE + predictor 3 (same pixels, about half the size); integer rasters stay LERC';
   // the 4th-band choice only matters for 4-band 8-bit rasters (or when it was changed)
   const fourth = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.bands === 4 && i.dtype === 'Byte'; });
   $('#rowFourthBand').style.display = (fourth || (S.form.fourth_band || 'auto') !== 'auto') ? '' : 'none';
@@ -134,12 +193,13 @@ function renderFormVisibility() {
   const mzeVal = Number(f.max_z_error || 0);
   $('#mzeWhisper').textContent = (isFinite(mzeVal) && mzeVal > 0)
     ? `Error-bounded (±${mzeVal} per pixel · lossy)`
-    : '0 = lossless (exact pixel values)';
+    : 'Enter a max error above 0 (e.g. 0.001 = 1 mm, 0.01 = 1 cm for a metric DEM)';
 
   // Tiling & Overviews: Open card in Optimize, Collapsed fold (Off by default) in Compress
   $('#cardTileCog').hidden = !isCog;
   $('#foldTiling').hidden = isCog;
   $('#rowOvrResamp').style.display = f.overviews ? '' : 'none';
+  $('#ovrOffWarn').hidden = !!f.overviews;
   $('#rowCompBlock').style.display = f.compress_tiled ? '' : 'none';
   $('#rowCompOvrResamp').style.display = f.compress_overviews ? '' : 'none';
 
@@ -159,7 +219,7 @@ function renderFormVisibility() {
   if (vis('#rowQuality')) cparts.push(`quality ${f.jpeg_quality}`);
   $('#compFoldVal').textContent = cparts.join(' · ') || (auto ? 'Auto-route' : codecName);
   $('#compFoldVal').title = auto ? 'Auto-route: a codec for each raster' : (COMP_HINTS[comp] || '');
-  $('#tileFoldVal').textContent = `${f.blocksize} px · overviews ${f.overviews ? 'on' : 'off'}`;
+  $('#tileFoldVal').textContent = `${f.blocksize} px${f.overviews ? '' : ' · no pyramids'}`;
   const tparts = [f.pixel_size_enabled && 'Resample', f.clip_enabled && 'Clip mask', f.mask_black && 'Mask black border'].filter(Boolean);
   $('#transFoldVal').textContent = tparts.length ? tparts.join(', ') : 'None';
 
@@ -202,8 +262,10 @@ function renderWhispers() {
 
   const ovrPick = inspected.length
     ? (() => {
-      const picks = new Set(inspected.map(i => i.has_color_table ? 'Nearest' : 'Average'));
-      return picks.size === 1 ? `→ ${[...picks][0]}` : '→ Avg / Near';
+      // same rule as rasteropt/common.py auto_overview_resampling
+      const picks = new Set(inspected.map(i => (i.has_color_table || i.nbits === 1) ? 'Nearest'
+        : (i.dtype === 'Byte' && (i.bands === 3 || i.bands === 4)) ? 'Lanczos' : 'Average'));
+      return `→ ${[...picks].join(' / ')}`;
     })()
     : '';
   $('#ovrWhisper').textContent = f.resampling === 'AUTO' ? ovrPick : '';
@@ -280,7 +342,7 @@ function renderOptPreview() { $('#optPreview').textContent = buildOptsPreview();
 function applyPreset(key) {
   const p = PRESETS[key];
   if (!p) return;
-  const patch = { ...(p[S.form.mode] || p.cog), auto_route: false };
+  const patch = { ...(p[S.form.mode] || p.cog), auto_route: false, type_chosen: true };
   if (patch.compression === 'ZSTD' && S.engine && !S.engine.zstd) patch.compression = 'DEFLATE';
   Object.assign(S.form, patch);
   S.lastPreset = key;
@@ -390,9 +452,16 @@ async function runEstimate(auto = false) {
   renderDiskBudget();
   renderQueue();
   try {
-    const cfg = effectiveCfg({ input_files: files, input_folders: folders });
-    const res = await api('/api/estimate', { cfg });
-    if (_estAgain) return;                       // settings changed meanwhile: measure again below
+    // one estimate per settings group (rasters with their own settings are measured with them)
+    const res = { files: [], total_est_bytes: 0, count: 0, seconds: 0 };
+    for (const g of runGroups(S.files)) {
+      const part = await api('/api/estimate', { cfg: effectiveCfg({ input_files: g.files, input_folders: g.folders }, g.form) });
+      if (_estAgain || jobActive()) return;     // settings changed or a run started: measure again later
+      res.files.push(...(part.files || []));
+      res.total_est_bytes += part.total_est_bytes || 0;
+      res.count += part.count || 0;
+      res.seconds = Math.round((res.seconds + (part.seconds || 0)) * 100) / 100;
+    }
     S.dryByFile = {};
     let srcTotal = 0;
     for (const r of res.files || []) S.dryByFile[fkey(r.path)] = r;
@@ -450,7 +519,7 @@ function renderDiskBudget() {
     const pctR = est > 0 ? Math.round(half / est * 100) : 0;
     outSub.textContent = `Measured on tiles of each raster${pctR >= 1 ? ` · ±${pctR}%` : ''}`;
   } else {
-    outSub.textContent = S.engine ? 'Sampling tiles of each raster' : 'Select a GDAL environment';
+    outSub.textContent = S.engine ? (measuring ? 'Sampling tiles · you can start now' : 'Sampling tiles of each raster') : 'Select a GDAL environment';
   }
   if (nb) outSub.textContent += ` · ${nb} not written`;
   outSub.className = nb ? 'warn' : '';
@@ -459,7 +528,7 @@ function renderDiskBudget() {
   const pct = totalWritten > 0 ? Math.round((totalWritten - est) / totalWritten * 100) : 0;
   $('#sumSave').textContent = !totalWritten || !measured ? '—' : pct >= 0 ? `${pct}% smaller` : `${-pct}% larger`;
   $('#sumSaveTile').className = 'sum-tile' + (measured && totalWritten && pct > 0 ? ' ok' : measured && totalWritten && pct < 0 ? ' warn' : '');
-  $('#sumSaveSub').textContent = (measured ? 'Measured' : 'Waiting for the measurement') + (nb ? ` on ${count - nb} of ${count} rasters` : '');
+  $('#sumSaveSub').textContent = (measured ? 'Measured' : 'Not needed to start') + (nb ? ` on ${count - nb} of ${count} rasters` : '');
 
   const free = S.disk?.free ?? null;
   const tile = $('#sumDiskTile');

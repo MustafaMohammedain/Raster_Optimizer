@@ -129,6 +129,8 @@ function openRowMenu(btn) {
   _menuIdx = Number(btn.dataset.menu); _menuBtn = btn;
   const f = S.files[_menuIdx];
   m.querySelector('[data-act="insp"]').hidden = !f || !!f.isdir;
+  m.querySelector('[data-act="run"]').disabled = jobActive();
+  m.querySelector('[data-act="own-reset"]').hidden = !f || !S.fileOwn[fkey(f.path)];
   m.querySelector('[data-act="bench"]').hidden = !f || !!f.isdir;
   m.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
@@ -147,10 +149,16 @@ function closeRowMenu(refocus = true) {
 function rowAction(act, idx) {
   const x = S.files[idx];
   if (!x) return;
+  const k = fkey(x.path);
   if (act === 'rm') {
+    if (S.edit === k) editRaster(null);
+    delete S.fileOwn[k]; saveOwn();
     S.files.splice(idx, 1);
     markDryRunStale(); scheduleClipCheck(); renderQueue(); syncBenchQuickPick(); refreshDisk();
-  } else if (act === 'insp') inspectPaths([x.path], true);
+  } else if (act === 'edit') editRaster(k);
+  else if (act === 'own-reset') resetOwn(k);
+  else if (act === 'run') startBatch([x.path]);
+  else if (act === 'insp') inspectPaths([x.path], true);
   else if (act === 'bench') { $('#b_path').value = x.path; setView('advisor'); }
 }
 
