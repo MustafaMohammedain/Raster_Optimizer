@@ -1,0 +1,68 @@
+# Builds the all-in-one Windows download (preview) with tools/build_windows.ps1 on a clean Windows
+# machine: the zip and the setup file. Tests the folder, then installs the setup silently, tests the
+# installed copy and uninstalls it. Keeps both files as a download on the run's page; on a version
+# tag (v*) it also attaches them to that GitHub release.
+name: Windows download
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "tools/build_windows.ps1"
+      - "tools/windows_bundle/**"
+      - ".github/workflows/windows-build.yml"
+
+permissions:
+  contents: write
+
+env:
+  PY_EMBED: "3.13.17"
+  WHEELS_RELEASE: "v2026.11.14"            # keep equal to engine.PINNED_WHEELS_RELEASE
+  GDAL_WHEEL: "gdal-3.13.3-cp313-cp313-win_amd64.whl"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Make sure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $found = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or (Test-Path "$env:ProgramFiles\Inno Setup 7\ISCC.exe")
+          if (-not $found) { choco install innosetup -y --no-progress }
+
+      - name: Build and test the zip and the setup file
+        id: build
+        shell: pwsh
+        run: ./tools/build_windows.ps1 -HostPython python -PyEmbed $env:PY_EMBED -WheelsRelease $env:WHEELS_RELEASE -GdalWheel $env:GDAL_WHEEL -Setup -Test
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RasterOptimizer-win64-preview
+          path: |
+            ${{ steps.build.outputs.zip }}
+            ${{ steps.build.outputs.setup }}
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the RustGIS release workflow creates the release for this tag; wait for it (up to 10 minutes)
+          for ($i = 0; $i -lt 40; $i++) {
+            gh release view $env:GITHUB_REF_NAME *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 15
+          }
+          if ($LASTEXITCODE -ne 0) { Write-Error "No release for $env:GITHUB_REF_NAME"; exit 1 }
+          gh release upload $env:GITHUB_REF_NAME "${{ steps.build.outputs.zip }}" "${{ steps.build.outputs.setup }}" --clobber

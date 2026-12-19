@@ -62,6 +62,40 @@ The QGIS plugin has its own test, run with the Python of a QGIS install: see
   served at `/`), the server serves no other file from `rasteropt/web/`. A test checks that every file
   in `STATIC` exists, and that every file the stylesheet loads is listed.
 
+## Build the Windows download (preview)
+
+```powershell
+pwsh tools\build_windows.ps1 -HostPython C:\Python313\python.exe -Setup -Test
+```
+
+This makes `dist\win\RasterOptimizer-<version>-win64-preview.zip`: a folder with
+
+- `Raster Optimizer.exe`, a small launcher (`tools/windows_bundle/launcher.cs`, compiled with the C#
+  compiler that ships with Windows) that starts `python\pythonw.exe` with `app\Raster Optimizer.pyw`
+  and passes on dropped files;
+- `app\`, the app as in the repository;
+- `python\`, the official embeddable Python with the pinned GDAL wheel (cgohlke/geospatial-wheels) and
+  numpy unpacked into `Lib\site-packages`, plus Tk copied from the host Python for the file dialogs.
+  Its `._pth` file lists `..\app`, because embeddable Python ignores `PYTHONPATH`.
+
+The host Python must be a full python.org Python of the same minor version (3.13). It only runs pip
+to unpack the wheels and lends its Tk files; nothing is installed into it. `-Test` runs
+`tools/windows_bundle/smoke_test.py` with the bundled Python and only System32 on `PATH`: GDAL with
+the COG driver, numpy and Tk come from the bundle, a raster converts to a COG through the command
+line, and the app picks the bundled Python as its GDAL engine.
+
+`-Setup` also builds `RasterOptimizer-<version>-win64-preview-setup.exe` from the same folder with
+[Inno Setup](https://jrsoftware.org/isinfo.htm) (`tools/windows_bundle/setup.iss`; install Inno Setup
+6.3 or later to build it locally). It installs per user by default, with no administrator rights,
+into `%LOCALAPPDATA%\Programs\Raster Optimizer`. Keep its `AppId` unchanged: that is how a newer
+setup finds and replaces an older install. With `-Test` the script also installs the setup silently,
+runs the smoke test on the installed copy, uninstalls it and checks that no file or shortcut is left.
+
+The "Windows download" workflow (`.github/workflows/windows-build.yml`) runs the same script on a
+clean Windows machine when you start it by hand, on pull requests that change the build, and on
+every version tag, where it attaches the zip to the release. Keep its version pins equal to
+`windows-checks.yml` and `engine.PINNED_WHEELS_RELEASE`.
+
 ## Regenerate the artwork
 
 ```powershell

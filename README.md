@@ -188,6 +188,14 @@ before anything runs; pick Lossy (LERC for elevation: `39 MB` → `26 MB` at ±1
 
 ## Quick start
 
+> **New, preview:** an all-in-one Windows download that needs no QGIS, Python or GDAL. From
+> [Releases](https://github.com/MustafaMohammedain/Raster_Optimizer/releases), get either
+> `RasterOptimizer-<version>-win64-preview-setup.exe` (installs for your user, no administrator
+> rights, with a Start-menu entry and an uninstaller) or `RasterOptimizer-<version>-win64-preview.zip`
+> (portable: unzip and double-click **`Raster Optimizer.exe`**). Neither is code-signed yet, so Windows
+> SmartScreen may ask you to confirm (**More info → Run anyway**). Please report anything that does
+> not work.
+
 1. Download or clone this repository. Keep the `rasteropt` folder next to `Raster Optimizer.pyw`.
 2. Double-click **`Raster Optimizer.pyw`**. With no Python installed except QGIS's, double-click
    **`Raster Optimizer.cmd`** instead: it finds a Python (the `py` launcher, `PATH`, then QGIS or
