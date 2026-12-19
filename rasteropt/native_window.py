@@ -78,7 +78,8 @@ def _set_icon(window):
     if not _ICON or not os.path.isfile(_ICON):
         return
     try:
-        import clr  # noqa: F401  (pythonnet, which pywebview uses on Windows)
+        import clr  # pythonnet, which pywebview uses on Windows
+        clr.AddReference("System.Drawing")    # a .NET assembly must be loaded before it can be imported
         from System.Drawing import Icon
         window.native.Icon = Icon(_ICON)
     except Exception:
