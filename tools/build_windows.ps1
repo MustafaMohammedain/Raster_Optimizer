@@ -81,7 +81,8 @@ Set-Content -Path $pth.FullName -Encoding ascii -Value @($zipName, ".", "Lib", "
 $site = Join-Path $py "Lib\site-packages"
 Run "Unpack GDAL and numpy" { & $HostPython -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --target $site $wheel "numpy>=2,<3" }
 # pywebview (with pythonnet) for the native app window, a prototype started with --native
-Run "Unpack pywebview" { & $HostPython -m pip install --disable-pip-version-check --only-binary=:all: --target $site "pywebview>=5,<7" }
+# (--prefer-binary, not --only-binary: its small pure-Python dependency proxy_tools is published as source only)
+Run "Unpack pywebview" { & $HostPython -m pip install --disable-pip-version-check --prefer-binary --target $site "pywebview>=5,<7" }
 
 # 4. Tk for the native file dialogs (the embeddable Python has no tkinter)
 Copy-Item (Join-Path $hostPrefix "Lib\tkinter") (Join-Path $py "Lib\tkinter") -Recurse
