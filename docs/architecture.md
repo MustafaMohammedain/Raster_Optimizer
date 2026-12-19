@@ -137,8 +137,10 @@ into the output. Inspect, statistics and previews never write a `.aux.xml`; see
 
 Auto-route picks a codec per raster, from the data:
 - **8-bit RGB, or RGB plus an alpha band → JPEG.** If the "alpha" band's values look like data
-  rather than transparency, JPEG is not used. The test is a 512 px centre sample in which most
-  values are neither 0 nor 255.
+  rather than transparency, JPEG is not used: any value other than 0 or 255 counts as data. Up to
+  32 megapixels every tile of the band is read; above that, a sample of whole tiles spread over the
+  raster (the corners, the centre and an even grid, about 32 megapixels in all). If the band cannot be
+  read it is treated as data. The log says which check was made.
 - **Floating-point rasters → ZSTD** with the floating-point predictor, or DEFLATE when the GDAL
   build has no ZSTD.
 - **Palette and 1-bit rasters → DEFLATE.** With overview resampling on Auto, their overviews use

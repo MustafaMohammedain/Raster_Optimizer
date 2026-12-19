@@ -9,6 +9,11 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   logo: the raster is cut into tiles, overview levels are added, and the compressed tiles stream out.
   It stays still when the system asks for reduced motion. The header, favicon and icons stay static.
 - **Docs site:** the version shown is now 1.1.0.
+- **Large RGBA orthomosaics get JPEG under Auto-route.** Above 32 megapixels the app used to skip the
+  check that band 4 is plain on/off transparency and treat it as data, so a large drone orthomosaic
+  with an alpha band was written lossless (ZSTD). It now reads a spread-out sample of tiles instead.
+  The warning for an alpha band that holds data now says what was checked, and no longer says "most of
+  its values" (any value other than 0 or 255 counts).
 
 ## 1.1.0 — 2026-12-19
 

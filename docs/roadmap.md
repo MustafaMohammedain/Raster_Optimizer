@@ -7,12 +7,6 @@ item or to suggest another.
 
 Found on a real 8-gigapixel drone delivery (Pix4D, Wingtra Comite Dam, December 2026).
 
-- **Large RGBA orthomosaics get JPEG under Auto-route.** Before treating band 4 as transparency, the
-  app checks that it holds only 0 and 255. Above 32 megapixels it skips that check and treats band 4
-  as data, so every large drone orthomosaic with an alpha band is planned as ZSTD instead of JPEG, and
-  the log then says "most of its values are neither 0 nor 255" although nothing was read. Fix: check a
-  spread-out sample of tiles (or a low overview) instead of giving up, and when no check was made, say
-  so instead of reporting values.
 - **Height units for LERC.** The vertical unit is stored in the file (the vertical CRS, and the band's
   unit type), but the LERC max error is a bare number in the file's own units, and Auto-route's
   "within 1 cm" uses 0.01 whatever the unit: on a DSM in US feet that is about 3 mm. Fix: show the unit

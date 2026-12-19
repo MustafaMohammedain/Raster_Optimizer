@@ -747,7 +747,7 @@ class RasterCompressor:
             # Only a LAST band marked as alpha is transparency (RGBA); a 4th
             # band such as NIR is data and must stay a band.
             alpha_last = src_ds.GetRasterBand(nb).GetColorInterpretation() == gdal.GCI_AlphaBand
-            alpha_suspect = alpha_last and verify.alpha_looks_like_data(src_ds)
+            alpha_suspect, alpha_detail = verify.alpha_check(src_ds) if alpha_last else (False, "")
             src_img_struct = src_ds.GetMetadata("IMAGE_STRUCTURE") or {}
             src_comp = src_img_struct.get("COMPRESSION") or "NONE"
             bx, by = b1.GetBlockSize()
@@ -827,9 +827,7 @@ class RasterCompressor:
             for note in notes:
                 fb.push_info("  Note : {}".format(note))
             if alpha_suspect and extra.get("maskBand"):
-                fb.push_info("  WARNING: band {} is marked as alpha, but most of its values are neither 0 nor 255 - "
-                             "if it is data (e.g. NIR) it will be lost: JPEG keeps only an on/off mask. "
-                             "Use a lossless codec to keep it.".format(nb))
+                fb.push_info(verify.alpha_warning(nb, alpha_detail))
             if eff_comp in LOSSY_COMPRESSIONS and not extra.get("maskBand") and any(
                     src_ds.GetRasterBand(i).GetNoDataValue() is not None for i in range(1, nb + 1)):
                 fb.push_info("  Note : NoData + {}: lossy compression changes pixel values next to "

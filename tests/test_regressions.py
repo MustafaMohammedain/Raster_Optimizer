@@ -181,7 +181,7 @@ class TestPlanningAndRouting(unittest.TestCase):
             self.assertEqual(skipped_sk, [0])
             self.assertEqual(same_sk, {})
 
-    def test_alpha_looks_like_data_scans_beyond_center_and_fails_safe(self):
+    def test_alpha_looks_like_data_scans_beyond_center_and_fails_safe(self):  # and samples large rasters
         class FakeGdal:
             GCI_AlphaBand = 6
             GCI_Undefined = 0
@@ -250,13 +250,38 @@ class TestPlanningAndRouting(unittest.TestCase):
                 )
             )
 
-            # 5) Exceeds max_pixels -> True (fail-safe to lossless)
-            self.assertTrue(
-                verify.alpha_looks_like_data(
-                    FakeDS(FakeBand(512, 512, lambda _x, _y, xs, ys: bytes([255] * (xs * ys)))),
-                    max_pixels=1000,
-                )
-            )
+            # 5) Larger than max_pixels -> a spread-out sample of whole tiles, not a give-up
+            reads = []
+
+            def all_alpha(xoff, yoff, xs, ys):
+                reads.append((xoff, yoff))
+                return bytes([0, 255] * ((xs * ys) // 2))
+
+            big = FakeDS(FakeBand(256 * 40, 256 * 30, all_alpha))
+            cap = (256 * 256 * 50) // (256 * 256)
+            data_like, detail = verify.alpha_check(big, max_pixels=256 * 256 * 50)
+            self.assertFalse(data_like)
+            self.assertIn("a sample of", detail)
+            self.assertLessEqual(len(reads), cap)
+            for corner in ((0, 0), (256 * 39, 0), (0, 256 * 29), (256 * 39, 256 * 29)):
+                self.assertIn(corner, reads)
+
+            # 6) Sampled, with data only in the far corner tile -> data
+            def far_corner_nir(xoff, yoff, xs, ys):
+                if xoff == 256 * 39 and yoff == 256 * 29:
+                    return bytes([120] * (xs * ys))
+                return bytes([255] * (xs * ys))
+
+            self.assertTrue(verify.alpha_check(FakeDS(FakeBand(256 * 40, 256 * 30, far_corner_nir)),
+                                               max_pixels=256 * 256 * 50)[0])
+
+            # 7) The detail says what was checked
+            self.assertEqual(verify.alpha_check(FakeDS(FakeBand(512, 512, all_alpha)))[1], "all 4 tiles read")
+            self.assertEqual(verify.alpha_check(FakeDS(FakeBand(512, 512, boom))),
+                             (True, "band 4 could not be read"))
+            self.assertIn("could not be checked", verify.alpha_warning(4, "band 4 could not be read"))
+            self.assertIn("holds values other than 0 and 255 (all 4 tiles read)",
+                          verify.alpha_warning(4, "all 4 tiles read"))
         finally:
             verify.gdal = saved_gdal
 
@@ -545,7 +570,7 @@ class TestGDALRegressions(unittest.TestCase):
         self.assertEqual(o["band_md5"], pr["band_md5"])     # lossless, NIR exact
         rc, log, rows = self._worker(dict(mode="compress", input_files=[self.p("rgbn_default.tif")], output_folder=out,
                                           compression="JPEG"))
-        self.assertIn("marked as alpha, but most of its values", log)
+        self.assertIn("marked as alpha, but it holds values other than 0 and 255", log)
         rc, log, _ = self._worker({"paths": [self.p("rgbn_default.tif"), self.p("rgba.tif")]}, "--inspect")
         a, b = self._marker(log, "@@INSPECT@@")
         self.assertTrue(a["alpha_suspect"])

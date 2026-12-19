@@ -35,46 +35,82 @@ _ALPHA_SCAN_MAX_PIXELS = 32_000_000
 _NIR_DESC_TOKENS = ("nir", "near_ir", "near-ir", "infrared", "swir", "rededge", "red_edge", "thermal")
 
 
-def alpha_looks_like_data(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
-    """True when the last band is marked as alpha but holds data rather than
-    strictly binary 0/255 transparency (typical of RGB+NIR saved with GDAL
-    defaults). Scans across the full band and fails safe to True on errors
-    or oversized rasters so intermediate data values are never lost."""
+def _binary(data):
+    return bool(data) and len(data) == data.count(0) + data.count(255)
+
+
+def _sample_blocks(nx, ny, cap):
+    """Block indices (ix, iy) spread over an nx x ny block grid: the four
+    corners, the centre and an even grid between them, at most ``cap``."""
+    picks = {(0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1), (nx // 2, ny // 2)}
+    side = max(2, int(math.sqrt(max(1, cap - len(picks)))))
+    for j in range(side):
+        for i in range(side):
+            picks.add((round(i * (nx - 1) / (side - 1)), round(j * (ny - 1) / (side - 1))))
+    return sorted(picks, key=lambda p: (p[1], p[0]))[:cap]
+
+
+def alpha_check(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
+    """Is the last band, marked as alpha, data rather than strictly binary
+    0/255 transparency (typical of RGB+NIR saved with GDAL defaults)?
+
+    Returns ``(data_like, detail)``; ``detail`` says what was checked, for the
+    log. Up to ``max_pixels`` every block is read; above that, a spread-out
+    sample of whole blocks (corners, centre and an even grid) of about
+    ``max_pixels`` pixels. Any value other than 0 or 255 means data. A read
+    error fails safe to data so intermediate values are never lost."""
     nb = ds.RasterCount
     if nb < 2:
-        return False
+        return False, ""
     b = ds.GetRasterBand(nb)
     if b.GetColorInterpretation() != gdal.GCI_AlphaBand:
-        return False
+        return False, ""
     if b.DataType != gdal.GDT_Byte:
-        return True
+        return True, "band {} is not 8-bit".format(nb)
     desc = (b.GetDescription() or "").strip().lower()
-    if any(tok in desc for tok in _NIR_DESC_TOKENS):
-        return True
+    for tok in _NIR_DESC_TOKENS:
+        if tok in desc:
+            return True, "band {} description says {!r}".format(nb, b.GetDescription().strip())
     w, h = ds.RasterXSize, ds.RasterYSize
-    if w * h > max_pixels:
-        return True
     try:
         bx, by = b.GetBlockSize()
     except Exception:
-        bx, by = 512, 512
-    step_x = max(1, min(w, bx or 512))
-    step_y = max(1, min(h, by or 512))
-    if step_x == w and step_y < 512:
-        step_y = min(h, 512)
+        bx, by = window, window
+    step_x = max(1, min(w, bx or window))
+    step_y = max(1, min(h, by or window))
+    if step_x == w and step_y < window:
+        step_y = min(h, window)     # strip files: read a few rows at a time
+    nx, ny = -(-w // step_x), -(-h // step_y)
+    if w * h <= max_pixels:
+        blocks = [(ix, iy) for iy in range(ny) for ix in range(nx)]
+        detail = "all {:,} tiles read".format(len(blocks))
+    else:
+        cap = max(5, int(max_pixels // (step_x * step_y)))
+        blocks = _sample_blocks(nx, ny, cap)
+        detail = "a sample of {:,} tiles spread over the raster".format(len(blocks))
     try:
-        for yoff in range(0, h, step_y):
-            ys = min(step_y, h - yoff)
-            for xoff in range(0, w, step_x):
-                xs = min(step_x, w - xoff)
-                data = b.ReadRaster(xoff, yoff, xs, ys)
-                if not data:
-                    return True
-                if len(data) != data.count(0) + data.count(255):
-                    return True
+        for ix, iy in blocks:
+            xoff, yoff = ix * step_x, iy * step_y
+            if not _binary(b.ReadRaster(xoff, yoff, min(step_x, w - xoff), min(step_y, h - yoff))):
+                return True, detail
     except Exception:
-        return True
-    return False
+        return True, "band {} could not be read".format(nb)
+    return False, detail
+
+
+def alpha_looks_like_data(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
+    """True when the last band is marked as alpha but holds data (see alpha_check)."""
+    return alpha_check(ds, window, max_pixels)[0]
+
+
+def alpha_warning(nb, detail):
+    """Log line for a band marked alpha that is treated as data."""
+    if "could not be read" in detail:
+        return ("  WARNING: band {} is marked as alpha, but it could not be checked ({}) - "
+                "JPEG keeps only an on/off mask from it. Use a lossless codec to keep it.".format(nb, detail))
+    return ("  WARNING: band {} is marked as alpha, but it holds values other than 0 and 255 ({}) - "
+            "if it is data (e.g. NIR) it will be lost: JPEG keeps only an on/off mask. "
+            "Use a lossless codec to keep it.".format(nb, detail))
 
 
 FOURTH_BAND_MODES = ('auto', 'data', 'alpha')

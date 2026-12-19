@@ -415,9 +415,11 @@ def _inspect_raster(path):
                                    rb1.GetColorInterpretation() == gdal.GCI_PaletteIndex)
         info['has_alpha'] = any(b['colorinterp'] == 'Alpha' for b in bands)
         info['alpha_last'] = bands[-1]['colorinterp'] == 'Alpha'
-        # marked alpha, but most values neither 0 nor 255: likely data (e.g. NIR)
+        # marked alpha, but holds values other than 0 and 255: likely data (e.g. NIR)
         from . import verify
-        info['alpha_suspect'] = bool(info['alpha_last'] and verify.alpha_looks_like_data(ds))
+        suspect, detail = verify.alpha_check(ds) if info['alpha_last'] else (False, '')
+        info['alpha_suspect'] = bool(suspect)
+        info['alpha_check'] = detail
         nbits_md = (rb1.GetMetadata('IMAGE_STRUCTURE') or {}).get('NBITS')
         info['nbits'] = int(nbits_md) if (nbits_md and str(nbits_md).isdigit()) else None
         info['nodata'] = bands[0]['nodata']
