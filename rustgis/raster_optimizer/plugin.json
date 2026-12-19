@@ -46,6 +46,13 @@
           "default": 0
         },
         {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "fourth_band",
           "label": "4th band handling (4-band 8-bit)",
           "help": "AUTO keeps ambiguous or non-binary 4th bands lossless (NIR-safe); choose 'alpha' for transparency (JPEG requires binary 0/255 alpha; partial alpha stays lossless or uses WebP) or 'data' to force lossless 4-band data.",
@@ -173,6 +180,13 @@
           "default": 0
         },
         {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "fourth_band",
           "label": "4th band handling (4-band 8-bit)",
           "help": "AUTO keeps ambiguous or non-binary 4th bands lossless (NIR-safe); choose 'alpha' for transparency (JPEG requires binary 0/255 alpha; partial alpha stays lossless or uses WebP) or 'data' to force lossless 4-band data.",
@@ -288,6 +302,13 @@
           "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "fourth_band",
@@ -419,6 +440,13 @@
           "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "fourth_band",
@@ -571,6 +599,13 @@
           "default": 0
         },
         {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
+        },
+        {
           "name": "fourth_band",
           "label": "4th band handling (4-band 8-bit)",
           "help": "AUTO keeps ambiguous or non-binary 4th bands lossless (NIR-safe); choose 'alpha' for transparency (JPEG requires binary 0/255 alpha; partial alpha stays lossless or uses WebP) or 'data' to force lossless 4-band data.",
@@ -692,6 +727,13 @@
           "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "keep_lossless_lerc",
+          "label": "Keep LERC at max error 0 (float rasters)",
+          "help": "Off (default): LERC with max error 0 on Float16/32/64 is written as ZSTD with predictor 3 instead: the same pixels at about half the size, because lossless LERC barely compresses float data. On: write LERC anyway.",
+          "kind": "bool",
+          "default": false
         },
         {
           "name": "fourth_band",

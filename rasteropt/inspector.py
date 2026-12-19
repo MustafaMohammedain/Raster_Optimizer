@@ -1006,9 +1006,10 @@ def dry_run_estimate(cfg):
             eff_comp = comp_req
             if auto_route:
                 from . import verify
+                qm = str(cfg.get('quality_mode') or '').lower()
                 eff_comp = route_codec(dtype, nb, has_color_table=has_ct, nbits=nbits,
                                        alpha_last=alpha_last and not verify.alpha_looks_like_data(ds),
-                                       zstd_ok=zstd_ok)
+                                       zstd_ok=zstd_ok, lossless_only=qm == 'lossless', lossy=qm == 'lossy')
 
             # Validate lossy constraints like the batch does
             if eff_comp == 'JPEG' and (dtype != 'Byte' or has_ct or nbits == 1 or nb not in (1, 3, 4)):

@@ -26,7 +26,8 @@ from .cog_options import cog_creation_options, cog_predictor
 from .cog_helpers import HelperMixin
 from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
-                     file_size_bytes, fmt_bytes, gather_inputs, paths_refer_to_same_file, route_codec)
+                     file_size_bytes, fmt_bytes, gather_inputs, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
+                     route_codec, AUTO_LOSSY_MAX_Z_ERROR)
 from .compress import replace_output
 
 # Debug only: nothing is shown unless the host sets up logging.
@@ -68,6 +69,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             max_z_error = max(0.0, float(cfg.get('max_z_error', 0) or 0))
         except (TypeError, ValueError):
             max_z_error = 0.0
+        quality_mode = str(cfg.get('quality_mode') or '').lower()
+        if auto_route and quality_mode == 'lossy' and max_z_error <= 0:
+            max_z_error = AUTO_LOSSY_MAX_Z_ERROR       # float rasters are routed to LERC within 1 cm
         self._max_z_error = max_z_error
         fourth_band   = str(cfg.get('fourth_band') or 'auto').lower()
         self._fourth_band = fourth_band if fourth_band in verify.FOURTH_BAND_MODES else 'auto'
@@ -76,6 +80,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             effort = 'balanced'
         level         = EFFORT_LEVELS.get(compress, {}).get(effort)
         self._auto_route = auto_route
+        self._lossless_only = quality_mode == 'lossless'
+        self._lossy_route = quality_mode == 'lossy'
+        self._keep_lossless_lerc = bool(cfg.get('keep_lossless_lerc', False))
         self._effort     = effort
         sparse_tiles  = bool(cfg.get('sparse_tiles', False))
         files_at_once = str(cfg.get('files_at_once') or 'auto')
@@ -498,6 +505,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         height    = src_ds.RasterYSize
         src_mb    = self._file_mb(input_path)
         timings['open'] = time.time() - t0
+        self._step_done(feedback, 'Open', timings['open'])
         b1  = src_ds.GetRasterBand(1)
         pal = (b1.GetColorTable() is not None or
                b1.GetColorInterpretation() == gdal.GCI_PaletteIndex)
@@ -511,7 +519,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             # a band marked alpha that holds data-like values is not routed to JPEG
             compress = route_codec(dtype_nm, n_bands, has_color_table=pal, nbits=nbits,
                                    alpha_last=alpha_last and not alpha_suspect,
-                                   zstd_ok=getattr(self, '_zstd_ok', False))
+                                   zstd_ok=getattr(self, '_zstd_ok', False),
+                                   lossless_only=getattr(self, '_lossless_only', False),
+                                   lossy=getattr(self, '_lossy_route', False))
             level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
             feedback.pushInfo('  Auto-route: {} ({} band(s), {}{}{})'.format(
                 compress, n_bands, self._dtype_name(data_type), ', palette' if pal else '',
@@ -519,11 +529,23 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                                      data_type == self.BYTE_TYPE and not pal) else
                 ', band 4 is marked alpha but holds data-like values -> lossless' if (
                     n_bands == 4 and alpha_suspect and compress != 'JPEG') else ''))
+        swap = lossless_lerc_swap(compress, getattr(self, '_max_z_error', 0.0), dtype_nm,
+                                  zstd_ok=getattr(self, '_zstd_ok', False),
+                                  keep_lerc=getattr(self, '_keep_lossless_lerc', False))
+        if swap:
+            feedback.pushInfo('  NOTE  {} with max error 0 barely compresses {} data (often larger than the '
+                              'source). Using {} with predictor 3 instead: same pixels, about half the size. '
+                              'Set a LERC max error above 0 to keep LERC.'.format(
+                                  compress, self._dtype_name(data_type), swap))
+            feedback.pushInfo('        (to write lossless LERC anyway, turn on "Keep LERC" under Advanced codecs)')
+            compress = swap
+            level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
         if resampling == 'AUTO':
-            resampling = 'NEAREST' if (pal or nbits == 1) else 'AVERAGE'
+            resampling = auto_overview_resampling(dtype_nm, n_bands, has_color_table=pal, nbits=nbits)
             if build_ovr:
                 feedback.pushInfo('  Resampling: {} ({})'.format(
-                    resampling, 'palette raster' if pal else '1-bit raster' if nbits == 1 else 'auto'))
+                    resampling, 'palette raster' if pal else '1-bit raster' if nbits == 1
+                    else 'auto: sharpest for 8-bit RGB photos' if resampling == 'LANCZOS' else 'auto'))
 
         feedback.pushInfo('  {}x{}  |  {} band(s)  |  {}  |  {:.1f} MB'.format(
             width, height, n_bands, self._dtype_name(data_type), src_mb))
@@ -627,6 +649,35 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 active_resample = dict(pixel_size=target_res, alg=alg, note=note,
                                        src_px=src_px, src_py=src_py)
 
+        # ── codec vs data type: checked before any clip or resample, so a raster the codec
+        #    cannot write fails in seconds instead of after minutes of clipping ──
+        if compress in LOSSY and data_type != self.BYTE_TYPE:
+            raise COGError(
+                '{} requires Byte/uint8 data. Input is {} (code {}). Use a lossless codec '
+                '(ZSTD, DEFLATE) or LERC with a max error.'.format(compress, self._dtype_name(data_type), data_type))
+        if compress in LOSSY and (pal or nbits == 1):
+            raise COGError(
+                '{} would change the class values of this {} raster. '
+                'Use DEFLATE, ZSTD or LZW (lossless).'.format(compress, 'palette' if pal else '1-bit'))
+
+        # ── free disk space check (before the clip writes its temp file) ─────────────────────────────────────────────
+        free_mb = self._free_disk_mb(output_folder)
+        needed_mb = src_mb
+        if free_mb is not None:
+            # lossless output can approach source size; JPEG much smaller
+            scale = ((active_resample['src_px'] / active_resample['pixel_size'])
+                     * (active_resample['src_py'] / active_resample['pixel_size'])
+                     if active_resample else 1.0)
+            est_src_mb = src_mb * scale
+            needed_mb = est_src_mb if compress not in LOSSY else est_src_mb * 0.5
+            if clip or mask_black or active_resample:
+                needed_mb += est_src_mb  # temporary warped copy
+            if free_mb < needed_mb:
+                feedback.pushInfo(
+                    '  WARNING: output drive has {:.0f} MB free; this file '
+                    'may need up to ~{:.0f} MB. Processing will continue '
+                    'but may fail on disk space.'.format(free_mb, needed_mb))
+
         # ── optional vector clip / black mask / resample (one warp pass) ─────
         warped = False
         if clip or mask_black or active_resample:
@@ -647,28 +698,12 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 mask_black, active_resample)
             cleanup.append(self._tl.clip_tmp)
             timings[tkey] = time.time() - t0
+            self._step_done(feedback, {'clip_resample': 'Clip + resample', 'clip': 'Clip', 'resample_mask': 'Resample + mask',
+                                       'resample': 'Resample', 'mask': 'Mask'}[tkey], timings[tkey])
             warped = True
             n_bands = src_ds.RasterCount
             width   = src_ds.RasterXSize
             height  = src_ds.RasterYSize
-
-        # ── free disk space check ─────────────────────────────────────────────
-        free_mb = self._free_disk_mb(output_folder)
-        needed_mb = src_mb
-        if free_mb is not None:
-            # lossless output can approach source size; JPEG much smaller
-            scale = ((active_resample['src_px'] / active_resample['pixel_size'])
-                     * (active_resample['src_py'] / active_resample['pixel_size'])
-                     if active_resample else 1.0)
-            est_src_mb = src_mb * scale
-            needed_mb = est_src_mb if compress not in LOSSY else est_src_mb * 0.5
-            if warped:
-                needed_mb += est_src_mb  # temporary warped copy
-            if free_mb < needed_mb:
-                feedback.pushInfo(
-                    '  WARNING: output drive has {:.0f} MB free; this file '
-                    'may need up to ~{:.0f} MB. Processing will continue '
-                    'but may fail on disk space.'.format(free_mb, needed_mb))
 
         # ── JPEG / WebP guard ─────────────────────────────────────────────────
         # (re-read after a warp: clip / black-border masking may add an alpha band)
@@ -949,6 +984,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             if ovr_1thread:
                 gdal.SetConfigOption('GDAL_NUM_THREADS', ovr_1thread)
         timings['write'] = time.time() - t0
+        self._step_done(feedback, 'COG write' + (' (pyramids included)' if build_ovr and not use_force else ''),
+                        timings['write'])
         src_ds = None
         if result is not None:
             result.FlushCache()
@@ -961,6 +998,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 raise COGError('GDAL did not write the COG (no output file).')
 
             # ── post-creation verification + rescue ───────────────────────────
+            t_check = time.time()
             if build_ovr:
                 feedback.pushInfo('  Verifying output...')
                 self._stage(feedback, 'Verifying output')
@@ -1035,6 +1073,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 raise COGError('Output check failed - ' + '; '.join(errors))
             feedback.pushInfo('  Check    : size, bands, data type, georeferencing and NoData match{}'.format(
                 ' (alpha -> mask)' if alpha_to_mask else ''))
+            timings['check'] = time.time() - t_check
+            self._step_done(feedback, 'Check', timings['check'])
 
             replace_output(tmp_out, output_path)
         except Exception:
@@ -1063,9 +1103,18 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         if use_force:
             parts.append('OVR {}'.format(self._fmt_time(timings.get('ovr', 0))))
         parts.append('COG {}'.format(self._fmt_time(timings['write'])))
+        if 'check' in timings:
+            parts.append('Check {}'.format(self._fmt_time(timings['check'])))
 
         feedback.pushInfo('  Strategy : {}'.format(ovr_label))
         feedback.pushInfo('  Timing   : {}'.format('  |  '.join(parts)))
+        total = sum(v for v in timings.values() if isinstance(v, (int, float)))
+        if total > 0:
+            share = sorted(((v, k) for k, v in timings.items() if isinstance(v, (int, float)) and v > 0), reverse=True)
+            names = {'open': 'open', 'clip': 'clip', 'clip_resample': 'clip+resample', 'resample_mask': 'resample+mask',
+                     'resample': 'resample', 'mask': 'mask', 'ovr': 'pyramids', 'write': 'COG write', 'check': 'check'}
+            feedback.pushInfo('  Share    : ' + ', '.join('{} {:.0f}%'.format(names.get(k, k), v / total * 100)
+                                                      for v, k in share[:4]))
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(
             out_mb, ratio, src_mb))
         return dict(compression=compress, verified=True)

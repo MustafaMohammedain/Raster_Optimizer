@@ -65,7 +65,7 @@ The QGIS plugin has its own test, run with the Python of a QGIS install: see
 ## Regenerate the artwork
 
 ```powershell
-python rasteropt/artwork.py                  # logo: rasteropt/web/icon.svg and "Raster Optimizer.ico"
+python rasteropt/artwork.py                  # logo: icon.svg, docs logo.svg, .ico, and 1024px QGIS icon.png
 python tools/make_sample_rasters.py <folder> # the rasters used in the screenshots (numpy, GDAL)
 ```
 

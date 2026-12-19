@@ -132,11 +132,48 @@ def _positions(ntx, nty, n_side):
     return uniq
 
 
-def _encode(ds, opts, kw, win, scale, resample, tag):
+def _in_memory(ds, win):
+    """The window of ``ds`` as an in-memory dataset: pixels, NoData, colours, palette and a
+    per-dataset mask, read through this handle (so its block cache is used)."""
+    x, y, w, h = win
+    nb = ds.RasterCount
+    b1 = ds.GetRasterBand(1)
+    m = gdal.GetDriverByName('MEM').Create('', w, h, nb, b1.DataType)
+    gt = ds.GetGeoTransform(can_return_null=True)
+    if gt:
+        m.SetGeoTransform((gt[0] + x * gt[1] + y * gt[2], gt[1], gt[2], gt[3] + x * gt[4] + y * gt[5], gt[4], gt[5]))
+    srs = ds.GetSpatialRef()
+    if srs is not None:
+        m.SetSpatialRef(srs)
+    for i in range(1, nb + 1):
+        sb, db = ds.GetRasterBand(i), m.GetRasterBand(i)
+        db.WriteRaster(0, 0, w, h, sb.ReadRaster(x, y, w, h))
+        nd = sb.GetNoDataValue()
+        if nd is not None:
+            db.SetNoDataValue(nd)
+        db.SetColorInterpretation(sb.GetColorInterpretation())
+        ct = sb.GetColorTable()
+        if ct is not None:
+            db.SetColorTable(ct)
+    if b1.GetMaskFlags() == gdal.GMF_PER_DATASET:
+        m.CreateMaskBand(gdal.GMF_PER_DATASET)
+        m.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, w, h, b1.GetMaskBand().ReadRaster(x, y, w, h))
+    return m
+
+
+def _encode(ds, opts, kw, win, scale, resample, tag, in_memory=False):
     """Encode one sample window (shrunk ``scale`` times) to a tiled GTiff in memory.
+
+    ``in_memory``: read the window through ``ds`` into memory first. For sources stored in
+    strips this is much faster: gdal.Translate otherwise reads through a new handle each time,
+    so the strips are decoded again for every sample (0.16 s against about 0.01 s per 512 px tile
+    on a 16004 x 16004 Float32 LZW strip raster).
 
     Returns (payload bytes, pixels of the encoded window).
     """
+    if in_memory:
+        ds = _in_memory(ds, win)
+        win = [0, 0, win[2], win[3]]
     xoff, yoff, xsize, ysize = win
     mem = '/vsimem/ro_est_{}_{}_{}.tif'.format(os.getpid(), tag, next(_ids))
     set_local = getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)
@@ -158,6 +195,26 @@ def _encode(ds, opts, kw, win, scale, resample, tag):
         except Exception:
             pass
     return payload, out_w * out_h
+
+
+def _banded_sites(ordered, n_sites, n_bands):
+    """Overview sites in a few horizontal bands of sampled tiles (spread over the rows),
+    spread across the columns within each band. ``ordered`` is sorted by (row, column).
+
+    Measured on a 16004 x 16004 Float32 LZW raster in 1-row strips: the overview part of the
+    estimate fell from 6.7 s with sites on separate rows to the figure in the changelog."""
+    rows = sorted({t[1] for t in ordered})
+    if len(rows) <= n_bands:
+        picked = rows
+    else:
+        picked = [rows[min(len(rows) - 1, int((i + 0.5) * len(rows) / n_bands))] for i in range(n_bands)]
+    per = max(1, int(math.ceil(n_sites / float(len(picked)))))
+    sites = []
+    for r in picked:
+        row = [t for t in ordered if t[1] == r]
+        step = max(1, len(row) // per)
+        sites.extend(row[step // 2::step][:per])
+    return sites[:n_sites]
 
 
 def _window(cx, cy, size, w, h):
@@ -186,7 +243,7 @@ def _estimate_raster(path, cfg):
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
     from . import verify
-    from .common import route_codec
+    from .common import AUTO_LOSSY_MAX_Z_ERROR, LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, route_codec
 
     drv = gdal.GetDriverByName('GTiff')
     drv_opts = (drv.GetMetadataItem('DMD_CREATIONOPTIONLIST') or '') if drv else ''
@@ -194,13 +251,22 @@ def _estimate_raster(path, cfg):
     if cfg.get('auto_route'):
         comp = route_codec(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'],
                            alpha_last=info['alpha_last'] and not verify.alpha_looks_like_data(ds),
-                           zstd_ok='ZSTD' in drv_opts)
+                           zstd_ok='ZSTD' in drv_opts,
+                           lossless_only=str(cfg.get('quality_mode') or '').lower() == 'lossless',
+                           lossy=str(cfg.get('quality_mode') or '').lower() == 'lossy')
+    swap = lossless_lerc_swap(comp, cfg.get('max_z_error'), dtype, zstd_ok='ZSTD' in drv_opts,
+                              keep_lerc=bool(cfg.get('keep_lossless_lerc')))
+    if swap:
+        notes.append('{} with max error 0 is written as {} (float data)'.format(comp, swap))
+        comp = swap
     bs = int(cfg.get('blocksize') or 512)
     jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
     try:
         mze = max(0.0, float(cfg.get('max_z_error') or 0))
     except (TypeError, ValueError):
         mze = 0.0
+    if cfg.get('auto_route') and comp in LERC_FAMILY and mze <= 0:
+        mze = AUTO_LOSSY_MAX_Z_ERROR
     if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
         raise EstimateError('Incompatible with JPEG ({}, {} band(s))'.format(dtype, nb))
     if comp == 'WEBP' and (dtype != 'Byte' or info['has_ct'] or nb not in (3, 4)
@@ -224,10 +290,16 @@ def _estimate_raster(path, cfg):
         kw = {k: v for k, v in kw.items() if k in ('bandList', 'maskBand')}
         opts = [o for o in opts if not o.startswith(('BIGTIFF=', 'SPARSE_OK=', 'NUM_THREADS='))]
         overviews = bool(cfg.get('overviews', False))
-    resample = {'AUTO': 'average', 'AVERAGE': 'average', 'NEAREST': 'nearest', 'BILINEAR': 'bilinear',
-                'CUBIC': 'cubic'}.get(str(cfg.get('resampling') or 'AUTO').upper(), 'average')
-    if resample == 'average' and str(cfg.get('resampling') or 'AUTO').upper() == 'AUTO' and info['has_ct']:
-        resample = 'nearest'
+    rs = str(cfg.get('resampling') or 'AUTO').upper()
+    if rs == 'AUTO':
+        rs = auto_overview_resampling(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'])
+    resample = {'AVERAGE': 'average', 'NEAREST': 'nearest', 'BILINEAR': 'bilinear',
+                'CUBIC': 'cubic', 'LANCZOS': 'lanczos'}.get(rs, 'average')
+
+    # A source stored in strips (blocks as wide as the raster) decodes whole rows for any window,
+    # so the overview sites are put in a few horizontal bands that share their reads.
+    sbx = ds0.GetRasterBand(1).GetBlockSize()[0]
+    strips = sbx >= min(ds0.RasterXSize, 2048)
 
     # ── full resolution: grid of real tiles ────────────────────────────────
     ntx, nty = int(math.ceil(w / float(bs))), int(math.ceil(h / float(bs)))
@@ -250,7 +322,7 @@ def _estimate_raster(path, cfg):
     def measure(tx, ty):
         win = [tx * bs, ty * bs, min(bs, w - tx * bs), min(bs, h - ty * bs)]
         # each task opens its own handle: GDAL datasets are not thread-safe
-        return (tx, ty), _encode(handle(), opts, kw, win, 1, resample, 'a')
+        return (tx, ty), _encode(handle(), opts, kw, win, 1, resample, 'a', in_memory=strips)
 
     def measure_all(positions):
         # One task per row of tiles: a source stored in strips (one row per
@@ -301,10 +373,18 @@ def _estimate_raster(path, cfg):
         for f, n_sites in ((2, OVR_SAMPLES), (4, OVR_SAMPLES * 2 // 3)):
             if f not in factors or not ordered:
                 continue
-            step = max(1, len(ordered) // n_sites)
-            sites = ordered[step // 2::step][:n_sites]
+            if strips:
+                sites = _banded_sites(ordered, n_sites, n_bands=3 if f == 2 else 2)
+            else:
+                step = max(1, len(ordered) // n_sites)
+                sites = ordered[step // 2::step][:n_sites]
             def site(t, f=f):
                 win = _window((t[0] + 0.5) * bs, (t[1] + 0.5) * bs, bs * f, w, h)
+                if strips:            # one read of the window serves both encodes
+                    mem_src = _in_memory(handle(), win)
+                    mwin = [0, 0, win[2], win[3]]
+                    return (_encode(mem_src, opts, kw, mwin, 1, resample, 'f%d' % f)[0],
+                            _encode(mem_src, opts, kw, mwin, f, resample, 's%d' % f)[0])
                 return (_encode(handle(), opts, kw, win, 1, resample, 'f%d' % f)[0],
                         _encode(handle(), opts, kw, win, f, resample, 's%d' % f)[0])
             if time.time() - t0 > TIME_BUDGET_S * 2:

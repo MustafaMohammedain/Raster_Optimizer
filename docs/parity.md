@@ -16,6 +16,7 @@ The first three share one engine. RustGIS reproduces its rules, and `tests/test_
 | Auto-route | ✓ | ✓ `--auto-route` | ✓ | ✓ |
 | DEFLATE, ZSTD, LZW, JPEG, WebP | ✓ | ✓ | ✓ (¹) | ✓ |
 | LERC, LERC_DEFLATE, LERC_ZSTD + max error | ✓ | ✓ `--max-z-error` | ✓ | ✓ |
+| Lossless LERC on float data written as ZSTD/DEFLATE + predictor 3 | ✓ | ✓ | ✓ | not yet |
 | Effort level (Fast / Balanced / Smallest) | ✓ | ✓ `--effort` | ✓ | ✓ |
 | Pixel size and resampling method | ✓ | ✓ `--pixel-size`, `--pixel-resampling` | ✓ | ✓ |
 | Clip to polygons (SQL filter, outside mode, NoData, crop, all-touched) | ✓ | ✓ `--clip…` | ✓ (²) | not yet (³) |

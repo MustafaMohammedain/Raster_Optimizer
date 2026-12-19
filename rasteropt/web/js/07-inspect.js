@@ -50,7 +50,7 @@ function renderInspectList() {
       : (r.error || 'Error');
     return `<div class="iitem${on ? ' on' : ''}">
       <button class="iitem-sel" type="button" data-ikey="${esc(k)}" aria-pressed="${on}" title="${esc(r.path)}">
-        <span class="cog-dot ${dotCls}" title="${esc(dotTip)}"></span>
+        <span class="cog-mark" title="${esc(dotTip)}">${r.loading ? '<span class="cog-dot"></span>' : !r.ok ? ICON.cogErr : r.cog?.valid ? ICON.cogOk : ICON.cogNo}</span>
         <span class="info"><b>${esc(r.file || baseName(r.path))}</b><span>${esc(sub)}</span></span>
       </button>
       <button class="btn xs ghost rm" type="button" data-irm="${esc(k)}" title="Remove from the list" aria-label="Remove ${esc(r.file || baseName(r.path))} from the list">${ICON.x}</button>
@@ -249,6 +249,11 @@ function renderInspectDetail() {
         <b class="mval">${esc(inf.epsg || (inf.crs ? 'Custom CRS' : 'No CRS'))}</b>
         <span class="msub">${esc(inf.crs || inf.proj_type || 'Unprojected')}</span>
       </div>
+      <button class="mcell mcog ${cogOk ? 'ok' : 'no'}" type="button" id="btnCogPill" title="${cogOk ? 'Meets the Cloud Optimized GeoTIFF rules' : 'Not a Cloud Optimized GeoTIFF'}. Click for the COG Compliance Audit.">
+        ${cogOk ? ICON.cogOk : ICON.cogNo}
+        <span><span class="mlbl">Cloud Optimized</span><b class="mval">${cogOk ? 'Valid COG' : 'Not a COG'}</b>
+        <span class="msub">${inf.overviews || 0} overview level${inf.overviews === 1 ? '' : 's'}</span></span>
+      </button>
     </div>
 
     <div class="dcard">
@@ -261,7 +266,7 @@ function renderInspectDetail() {
           <dt>Native Extent</dt><dd class="mono">${esc(extTxt)}</dd>
           <dt>WGS84 Extent</dt><dd class="mono">${esc(wgsTxt)}</dd>
           <dt>Ground Area</dt><dd>${fmtArea(inf.area_sqkm)}</dd>
-          <dt>Compression</dt><dd>${esc(inf.compression || 'Uncompressed')}${inf.predictor ? `, predictor ${esc(inf.predictor)}` : ''}${inf.quality ? `, quality ${esc(inf.quality)}` : ''}${inf.max_z_error != null && inf.max_z_error !== '' ? `, max error ${esc(inf.max_z_error)}${Number(inf.max_z_error) === 0 ? ' (lossless)' : ''}` : ''}</dd>
+          <dt>Compression</dt><dd>${esc(inf.compression || 'Uncompressed')}${inf.predictor ? `, predictor ${esc(inf.predictor)}` : ''}${inf.quality ? `, quality ${esc(inf.quality)}` : ''}${inf.max_z_error != null && inf.max_z_error !== '' ? `, max error ${esc(inf.max_z_error)}${Number(inf.max_z_error) === 0 ? ' (lossless)' : ''}` : ''}${/DEFLATE|ZSTD|LZMA|LERC_/i.test(inf.compression || '') ? ' <span class="sub" title="TIFF files do not record the DEFLATE / ZSTD level a file was written with, so no tool can read it back. Raster Optimizer logs it for each file it writes.">· level not stored in the file</span>' : ''}</dd>
           <dt>Layout &amp; Tiles</dt><dd>${inf.tiled ? `Tiled (${esc(inf.block)})` : `Stripped (${esc(inf.block)})`}${inf.tile_count ? `, ${inf.tile_count.toLocaleString()} blocks` : ''}${inf.interleave ? `, ${esc(inf.interleave)} interleave` : ''}</dd>
           <dt>Photometric / Mask</dt><dd>${esc(inf.photometric || 'Default')}, ${esc(inf.mask || '—')}</dd>
           <dt>Pixel Alignment</dt><dd>${esc(inf.area_or_point || 'Not declared (Area default)')}</dd>
@@ -339,6 +344,8 @@ function renderInspectDetail() {
   wireStatsButtons(inf.path);
 
   loadThumbFor(inf.path, srcPair);
+  const pill = $('#btnCogPill');
+  if (pill) pill.onclick = () => { const d = $('#ecCog'); if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' }); } };
 }
 
 async function fetchThumb(path, force = false) {

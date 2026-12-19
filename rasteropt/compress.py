@@ -20,8 +20,8 @@ from . import verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
-                     paths_refer_to_same_file, real_path_key, route_codec,
-                     same_existing_file)
+                     lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file, real_path_key, route_codec,
+                     same_existing_file, AUTO_LOSSY_MAX_Z_ERROR)
 
 gdal = None  # injected by rasteropt.worker inside the GDAL engine subprocess
 
@@ -37,7 +37,7 @@ LERC_COMPRESSIONS = ("LERC", "LERC_DEFLATE", "LERC_ZSTD")
 PREDICTORS = ("auto", "1", "2", "3")
 BLOCK_SIZES = (256, 512, 1024)
 BIGTIFF_MODES = ("IF_SAFER", "IF_NEEDED", "YES", "NO")
-OVR_RESAMPLINGS = ("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC")
+OVR_RESAMPLINGS = ("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS")
 DEFAULT_FILTER = "*.tif;*.tiff;*.img;*.asc"
 DEFAULT_SUFFIX = "_compressed"
 
@@ -350,6 +350,8 @@ class RasterCompressor:
             max_z_error = max(0.0, float(cfg.get("max_z_error", 0) or 0))
         except (TypeError, ValueError):
             max_z_error = 0.0
+        if cfg.get("auto_route") and str(cfg.get("quality_mode") or "").lower() == "lossy" and max_z_error <= 0:
+            max_z_error = AUTO_LOSSY_MAX_Z_ERROR        # float rasters are routed to LERC within 1 cm
         predictor = str(cfg.get("predictor") or "auto").lower()
         tiled = bool(cfg.get("tiled", True))
         blocksize = int(cfg.get("blocksize", 512))
@@ -545,6 +547,9 @@ class RasterCompressor:
         params = dict(
             compression=compression,
             auto_route=auto_route,
+            lossless_only=str(cfg.get("quality_mode") or "").lower() == "lossless",
+            lossy_route=str(cfg.get("quality_mode") or "").lower() == "lossy",
+            keep_lossless_lerc=bool(cfg.get("keep_lossless_lerc", False)),
             zstd_ok=zstd_ok,
             zlevel=zlevel,
             zstd_level=zstd_level,
@@ -777,7 +782,9 @@ class RasterCompressor:
             if p.get("auto_route"):
                 # a band marked alpha that holds data-like values is not routed to JPEG
                 eff_comp = route_codec(dtype_name, nb, has_color_table=has_ct, nbits=nbits,
-                                       alpha_last=alpha_last and not alpha_suspect, zstd_ok=p.get("zstd_ok"))
+                                       alpha_last=alpha_last and not alpha_suspect, zstd_ok=p.get("zstd_ok"),
+                                       lossless_only=p.get("lossless_only", False),
+                                       lossy=p.get("lossy_route", False))
                 eff_pred = "auto"
                 fb.push_info(
                     "  Auto : {} ({} band(s), {}{}{})".format(
@@ -788,6 +795,15 @@ class RasterCompressor:
                             nb == 4 and alpha_suspect and eff_comp != "JPEG") else ""
                     )
                 )
+
+            swap = lossless_lerc_swap(eff_comp, p.get("max_z_error", 0.0), dtype_name, zstd_ok=p.get("zstd_ok"),
+                                      keep_lerc=p.get("keep_lossless_lerc", False))
+            if swap:
+                fb.push_info("  NOTE {} with max error 0 barely compresses {} data (often larger than the source). "
+                             "Using {} with predictor 3 instead: same pixels, about half the size. "
+                             "Set a LERC max error above 0, or turn on \"Keep LERC\" under Advanced codecs, "
+                             "to keep LERC.".format(eff_comp, dtype_name, swap))
+                eff_comp, eff_pred = swap, "auto"
 
             creation_opts, extra, notes = build_creation_options(
                 compression=eff_comp,
@@ -933,7 +949,7 @@ class RasterCompressor:
                 factors = [2]
             resamp = p["ovr_resampling"]
             if resamp == "AUTO":
-                resamp = "NEAREST" if (has_ct or nbits == 1) else "AVERAGE"
+                resamp = auto_overview_resampling(dtype_name, ds.RasterCount, has_color_table=has_ct, nbits=nbits)
             fb.set_stage("Building {} overview levels ({})".format(len(factors), resamp))
 
             comp = p["compression"]

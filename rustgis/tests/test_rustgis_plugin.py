@@ -883,9 +883,21 @@ def test_lerc_cog_compress_inspect_and_handlers(tmp_path, monkeypatch):
     with rasterio.open(dem) as ds:
         src_arr = ds.read(1)
 
-    # 1) Lossless LERC_ZSTD COG (max_z_error=0) -> bit-exact, valid COG
+    # 0) Lossless LERC on float data is written as ZSTD + predictor 3 by default (same rule as the GDAL engine)
+    swapped = rio_engine.optimize_one_cog(
+        str(dem), str(tmp_path / "dem_lerc0_swap_COG.tif"), codec="LERC_ZSTD", max_z_error=0.0, blocksize=256
+    )
+    assert swapped["codec"] == "ZSTD"
+    assert any("written as ZSTD" in n for n in swapped.get("notes", []))
+    info_s = rio_engine.inspect_raster(swapped["output"])
+    assert info_s["compression"] == "ZSTD" and str(info_s["predictor"]) in ("3", "FLOATING_POINT")
+    with rasterio.open(swapped["output"]) as ds:
+        assert np.array_equal(ds.read(1), src_arr)
+
+    # 1) Lossless LERC_ZSTD COG kept on request (max_z_error=0) -> bit-exact, valid COG
     cog_lossless = rio_engine.optimize_one_cog(
-        str(dem), str(tmp_path / "dem_lerc0_COG.tif"), codec="LERC_ZSTD", max_z_error=0.0, blocksize=256
+        str(dem), str(tmp_path / "dem_lerc0_COG.tif"), codec="LERC_ZSTD", max_z_error=0.0, blocksize=256,
+        keep_lossless_lerc=True,
     )
     assert cog_lossless["codec"] == "LERC_ZSTD"
     assert cog_lossless["max_z_error"] == 0.0
@@ -927,7 +939,8 @@ def test_lerc_cog_compress_inspect_and_handlers(tmp_path, monkeypatch):
         assert ds.overviews(1)
 
     gt_plain = rio_engine.compress_one_geotiff(
-        str(dem), str(tmp_path / "dem_lerc_plain.tif"), codec="LERC", max_z_error=0.0, blocksize=256
+        str(dem), str(tmp_path / "dem_lerc_plain.tif"), codec="LERC", max_z_error=0.0, blocksize=256,
+        keep_lossless_lerc=True,
     )
     assert gt_plain["codec"] == "LERC"
     report = plugin_main._format_inspect_report(rio_engine.inspect_raster(gt_deflate["output"]), "Inspect LERC")

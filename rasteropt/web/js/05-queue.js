@@ -69,8 +69,21 @@ function targetPixelSize() {
   return (isFinite(n) && n > 0) ? n : null;
 }
 
-function fileIssues(inf, path) {
-  const f = S.form, iss = [];
+// Can this codec write this raster? (the codec part of fileIssues, without clip or Auto-route)
+const CLIP_MSGS = new Set(['Out of bounds', 'No CRS']);
+function codecFits(codec, path, inf) {
+  if (!inf || !inf.ok) return true;
+  const fm = { ...formFor(path), compression: codec, auto_route: false };
+  return !fileIssues(inf, path, fm).some(i => i.lvl === 'err' && !CLIP_MSGS.has(i.msg));
+}
+// The rasters the settings panel is for: the one being edited, or those that follow the batch.
+function codecTargets() {
+  const items = S.edit ? S.files.filter(x => fkey(x.path) === S.edit) : S.files.filter(x => !S.fileOwn[fkey(x.path)]);
+  return items.filter(x => !x.isdir).map(x => ({ path: x.path, inf: S.finfo[fkey(x.path)] })).filter(t => t.inf && t.inf.ok);
+}
+
+function fileIssues(inf, path, form = null) {
+  const f = form || (path ? formFor(path) : S.form), iss = [];
   const cb = path ? S.clipByFile[fkey(path)] : null;
   if (f.mode === 'cog' && f.clip_enabled && cb) {
     if (cb.status === 'outside') iss.push({ lvl: 'err', msg: 'Out of bounds', tip: cb.detail });
@@ -80,7 +93,7 @@ function fileIssues(inf, path) {
   }
   if (!inf || !inf.ok) return iss;
   if (f.auto_route) {
-    const routed = routedCodecFor(inf);
+    const routed = routedCodecFor(inf, f);
     if (routed && !iss.some(x => x.lvl === 'err')) iss.push({ lvl: 'acc', msg: `Auto → ${routed}` });
     return iss;
   }
@@ -104,6 +117,10 @@ function fileIssues(inf, path) {
     else if (f.mode === 'cog' && inf.nbits === 1) iss.push({ lvl: 'err', msg: '1-bit not LERC COG' });
     else if (inf.has_color_table && isLercLossy(comp, f.max_z_error)) {
       iss.push({ lvl: 'warn', msg: 'Palette + lossy LERC', tip: 'Error-bounded LERC can alter class indices in palette maps; set LERC max error to 0 for lossless.' });
+    }
+    else if (/^Float/.test(inf.dtype || '') && !isLercLossy(comp, f.max_z_error)) {
+      if (f.keep_lossless_lerc) iss.push({ lvl: 'warn', msg: 'Lossless LERC: ~2x size', tip: 'Lossless LERC barely compresses float data: about twice the size of ZSTD or DEFLATE with predictor 3, with the same pixels. Turn off "Keep LERC" to write ZSTD instead.' });
+      else iss.push({ lvl: 'ok', msg: 'Lossless: ZSTD/DEFLATE', tip: 'Lossless LERC barely compresses float data (often larger than the source), so this raster is written with ZSTD (or DEFLATE) and predictor 3: same pixels, about half the size. Turn on "Keep LERC" to write LERC anyway.' });
     }
   }
   if (LOSSY.has(comp) && inf.nodata != null && !inf.alpha_last && !iss.some(x => x.lvl === 'err')
@@ -211,11 +228,22 @@ async function refreshFolders() {
 // What will happen to one raster: codec and output size (estimate, or measured on a sample).
 function queuePlan(f, inf, dr) {
   if (!inf || !inf.ok) return '';
-  const codec = S.form.auto_route ? (routedCodecFor(inf) || 'DEFLATE') : S.form.compression;
-  const est = estimateBytesForFile(f, inf);
+  const frozen = runFormFor(f.path);     // in the current run: the settings it was started with
+  const fm = frozen || formFor(f.path);
+  let codec = fm.auto_route ? (routedCodecFor(inf, fm) || 'DEFLATE') : fm.compression;
+  // Auto-route with Lossy sends DEMs to LERC within 1 cm (engine: common.AUTO_LOSSY_MAX_Z_ERROR)
+  const mze = (fm.auto_route && LERC.has(codec) && !(Number(fm.max_z_error) > 0)) ? 0.01 : fm.max_z_error;
+  // same rule as the engine (common.lossless_lerc_swap): lossless LERC on float data -> ZSTD / DEFLATE
+  if (LERC.has(codec) && !isLercLossy(codec, mze) && !fm.keep_lossless_lerc
+      && /^Float/.test(inf.dtype || '')) codec = (!S.engine || S.engine.zstd) ? 'ZSTD' : 'DEFLATE';
+  const est = frozen ? (S.runEst && S.runEst[fkey(f.path)]) || 0 : estimateBytesForFile(f, inf);
   const name = codecLabel(codec);
-  const lossy = LOSSY.has(codec) || isLercLossy(codec, S.form.max_z_error);
+  const lossy = LOSSY.has(codec) || isLercLossy(codec, mze);
   const tip = dr ? 'Measured by encoding real tiles spread over this raster' + (dr.rel_range ? ' (95% range shown)' : '') : 'Measuring…';
+  if (frozen) {
+    return `<span class="codec${lossy ? ' lossy' : ''}" title="The settings this raster was started with; changes to the panel apply to the next run">${esc(name)}</span>`
+      + (est ? `<span class="est" title="Estimated before the run started">≈ ${fmtBytes(est)}</span>` : '');
+  }
   if (blockedFile(f, inf)) return `<span class="codec${lossy ? ' lossy' : ''}">${esc(name)}</span><span class="est" title="See the status: this raster will not be written with these settings">not written</span>`;
   return `<span class="codec${lossy ? ' lossy' : ''}" title="${lossy ? (LERC.has(codec) ? 'Error-bounded lossy LERC codec' : 'Lossy codec') : 'Lossless codec'}">${esc(name)}</span>`
     + (est ? `<span class="est" title="${esc(tip)}">≈ ${fmtBytes(est)}${estRangeText(dr)}</span>`
@@ -280,14 +308,14 @@ function renderQueue() {
     const active = !f.isdir && !!curName && S.runSet.has(k) && !done[k]
       && (curName === nmL || curName === nmL.replace(/\.[^.]+$/, ''));
     if (f.isdir) {
-      rows.push(`<div class="fcard qrow dir${f.exists ? '' : ' missing'}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true">
+      rows.push(`<div class="fcard qrow dir${f.exists ? '' : ' missing'}${S.edit === k ? ' editing' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" title="Click to give this folder its own settings">
         <span class="q-ic">${ICON.folder}</span>
         <div class="q-name"><span class="fc-name" title="${esc(f.path)}">${esc(baseName(f.path))}</span><span class="q-dir" title="${esc(dirName(f.path))}"><bdi>${esc(dirName(f.path) || 'Folder')}</bdi></span></div>
         <div class="q-type">Folder<span>${f.count != null ? `${f.count} raster${f.count === 1 ? '' : 's'}${S.form.recursive ? ', with subfolders' : ''}` : 'Scanning…'}</span></div>
         <div class="q-size r">${f.count != null ? fmtBytes(f.size_bytes) : ''}</div>
-        <div class="q-plan">${S.form.auto_route ? '<span class="codec">Per raster</span>' : `<span class="codec">${esc(codecLabel(S.form.compression))}</span>`}</div>
+        <div class="q-plan">${planFormFor(f.path).auto_route ? '<span class="codec">Per raster</span>' : `<span class="codec">${esc(codecLabel(planFormFor(f.path).compression))}</span>`}${hasOwn(f.path) ? '<span class="own-tag" title="Has its own settings: click the row to see or change them">own</span>' : ''}</div>
         <div class="fc-st">${dirStatus(k, f)}</div>
-        <div class="fc-acts"><button class="btn xs ghost icon fc-rm" data-rm="${idx}" type="button" title="Remove from the list" aria-label="Remove ${esc(baseName(f.path))} from the list">${ICON.x}</button><button class="btn xs ghost icon fc-more" data-menu="${idx}" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(baseName(f.path))}">${ICON.more}</button></div>
+        <div class="fc-acts"><button class="btn xs ghost icon fc-ic" data-run="${idx}" type="button" title="Run only this folder, with its settings" aria-label="Run only ${esc(baseName(f.path))}" ${running ? 'disabled' : ''}>${ICON.play}</button><button class="btn xs ghost icon fc-rm" data-rm="${idx}" type="button" title="Remove from the list" aria-label="Remove ${esc(baseName(f.path))} from the list">${ICON.x}</button><button class="btn xs ghost icon fc-more" data-menu="${idx}" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(baseName(f.path))}">${ICON.more}</button></div>
       </div>`);
       return;
     }
@@ -351,16 +379,17 @@ function renderQueue() {
     const thumb = S.rowThumbs[k] && S.rowThumbs[k] !== 'none' ? S.rowThumbs[k] : '';
     const lead = thumb ? `<img src="${thumb}" alt="">` : active ? '<span class="spin" aria-hidden="true"></span>' : ICON.file;
     const nm = baseName(f.path);
-    rows.push(`<div class="fcard qrow${f.exists ? '' : ' missing'}${isOob ? ' oob' : ''}${active ? ' active' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" aria-label="${esc(nm)}">
+    rows.push(`<div class="fcard qrow${f.exists ? '' : ' missing'}${isOob ? ' oob' : ''}${active ? ' active' : ''}${S.edit === k ? ' editing' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" aria-label="${esc(nm)}" title="Click to give this raster its own settings">
       <span class="q-ic${thumb ? ' has-thumb' : ''}">${lead}</span>
       <div class="q-name"><span class="fc-name" title="${esc(f.path)}">${esc(nm)}</span><span class="q-dir" title="${esc(dirName(f.path))}"><bdi>${esc(dirName(f.path))}</bdi></span></div>
       <div class="q-type">${dims}<span>${typeLine}</span></div>
       <div class="q-size r">${fmtBytes(f.size_bytes)}</div>
-      <div class="q-plan">${queuePlan(f, inf, dr)}</div>
+      <div class="q-plan">${queuePlan(f, inf, dr)}${hasOwn(f.path) ? '<span class="own-tag" title="Has its own settings: click the row to see or change them">own</span>' : ''}</div>
       <div class="fc-st">${stHtml}</div>
       <div class="fc-acts">
-        <button class="btn xs fc-txt" data-insp="${idx}" type="button" title="Inspect raster" aria-label="Inspect ${esc(nm)}">Inspect</button>
-        <button class="btn xs fc-txt" data-bench="${idx}" type="button" title="Test codecs in Advisor" aria-label="Advisor: test codecs on ${esc(nm)}">Advisor</button>
+        <button class="btn xs ghost icon fc-ic" data-run="${idx}" type="button" title="Run only this raster, with its settings" aria-label="Run only ${esc(nm)}" ${running ? 'disabled' : ''}>${ICON.play}</button>
+        <button class="btn xs ghost icon fc-ic" data-insp="${idx}" type="button" title="Inspect raster" aria-label="Inspect ${esc(nm)}">${ICON.search}</button>
+        <button class="btn xs ghost icon fc-ic" data-bench="${idx}" type="button" title="Test codecs in Advisor" aria-label="Advisor: test codecs on ${esc(nm)}">${ICON.bench}</button>
         <button class="btn xs ghost icon fc-rm" data-rm="${idx}" type="button" title="Remove from the list" aria-label="Remove ${esc(nm)} from the list">${ICON.x}</button>
         <button class="btn xs ghost icon fc-more" data-menu="${idx}" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(nm)}">${ICON.more}</button>
       </div>
@@ -372,7 +401,7 @@ function renderQueue() {
   let refocus = null;
   if (ae && list.contains(ae)) {
     const row = ae.closest('.qrow');
-    if (row) refocus = { idx: row.dataset.idx, attr: ['data-insp', 'data-bench', 'data-rm', 'data-menu'].find(a => ae.hasAttribute(a)) };
+    if (row) refocus = { idx: row.dataset.idx, attr: ['data-run', 'data-insp', 'data-bench', 'data-rm', 'data-menu'].find(a => ae.hasAttribute(a)) };
   }
   const top = list.scrollTop;
   list.innerHTML = rows.join('');

@@ -3,8 +3,8 @@
 // The parts are classic scripts loaded in order by index.html and share one global scope.
 
 // ── Effective Mode Config Helper ─────────────────────────────────────────────
-function effectiveCfg(extra = {}) {
-  const f = S.form;
+function effectiveCfg(extra = {}, form = S.form) {
+  const f = form;
   const isCog = f.mode === 'cog';
   return {
     ...f,
@@ -16,6 +16,111 @@ function effectiveCfg(extra = {}) {
     max_z_error: Math.max(0, Number(f.max_z_error || 0) || 0),
     ...extra,
   };
+}
+
+// ── Per-raster settings ──────────────────────────────────────────────────────
+const OWN_KEY = 'ro_own_v1';
+function saveOwn() { try { localStorage.setItem(OWN_KEY, JSON.stringify(S.fileOwn)); } catch {} }
+function loadOwn() {
+  try { const v = JSON.parse(localStorage.getItem(OWN_KEY) || '{}'); S.fileOwn = v && typeof v === 'object' ? v : {}; }
+  catch { S.fileOwn = {}; }
+}
+// The batch settings, also while the panel shows one raster's settings.
+function batchForm() { return S.edit ? S.batchForm : S.form; }
+// The settings one raster (or folder) of the queue is written with.
+function formFor(path) {
+  const k = fkey(path);
+  if (S.edit && k === S.edit) return S.form;
+  const own = S.fileOwn[k];
+  return own ? { ...batchForm(), ...own } : batchForm();
+}
+function hasOwn(path) { const k = fkey(path); return !!S.fileOwn[k] || (S.edit === k && Object.keys(ownDiff(S.form, S.batchForm)).length > 0); }
+function ownDiff(form, base) {
+  const d = {};
+  for (const k of PER_FILE_KEYS) if (JSON.stringify(form[k]) !== JSON.stringify(base[k])) d[k] = form[k];
+  return d;
+}
+// While a raster is shown: batch-wide changes go to the batch settings, the rest is the raster's own.
+function storeOwn() {
+  if (!S.edit) return;
+  for (const k of Object.keys(S.form)) if (!PER_FILE_KEYS.includes(k)) S.batchForm[k] = S.form[k];
+  const d = ownDiff(S.form, S.batchForm);
+  if (Object.keys(d).length) S.fileOwn[S.edit] = d; else delete S.fileOwn[S.edit];
+  saveOwn();
+}
+// Show one raster's settings in the panel (k = its fkey), or the batch settings again (null).
+function editRaster(k) {
+  if (k === S.edit) k = null;
+  if (S.edit) {
+    storeOwn();
+    const keep = {};
+    for (const key of PER_FILE_KEYS) keep[key] = S.batchForm[key];
+    S.form = { ...S.form, ...keep };
+    S.edit = null; S.batchForm = null;
+  }
+  if (k) {
+    S.batchForm = { ...S.form };
+    S.edit = k;
+    S.form = { ...S.batchForm, ...(S.fileOwn[k] || {}) };
+  }
+  markDryRunStale(); syncFormToDom(); renderQueue(); renderEditBar();
+}
+// The raster's own settings dropped: it follows the batch settings again.
+function resetOwn(k) {
+  delete S.fileOwn[k]; saveOwn();
+  if (S.edit === k) { S.form = { ...S.form, ...Object.fromEntries(PER_FILE_KEYS.map(x => [x, S.batchForm[x]])) }; }
+  markDryRunStale(); syncFormToDom(); renderQueue(); renderEditBar();
+}
+function renderEditBar() {
+  const bar = $('#editBar');
+  if (!bar) return;
+  const x = S.edit && S.files.find(f => fkey(f.path) === S.edit);
+  if (!x) { bar.hidden = true; return; }
+  bar.hidden = false;
+  $('#editName').textContent = baseName(x.path);
+  $('#editName').title = x.path;
+  $('#btnEditReset').hidden = !S.fileOwn[S.edit];
+}
+// The setting groups of a run still to start, and the results of those done: kept for this
+// browser tab, so a reload during a run still starts the next group when the current one ends.
+const PLAN_KEY = 'ro_runplan_v1';
+function savePlan() {
+  try {
+    if (S.runPlan.length || S.chainResults.length || Object.keys(S.runForms).length) {
+      sessionStorage.setItem(PLAN_KEY, JSON.stringify({ plan: S.runPlan, chain: S.chainResults, forms: S.runForms, est: S.runEst || {} }));
+    }
+    else sessionStorage.removeItem(PLAN_KEY);
+  } catch {}
+}
+function loadPlan() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(PLAN_KEY) || 'null');
+    if (v && Array.isArray(v.plan)) {
+      S.runPlan = v.plan; S.chainResults = Array.isArray(v.chain) ? v.chain : [];
+      S.runForms = v.forms && typeof v.forms === 'object' ? v.forms : {};
+      if (v.est && typeof v.est === 'object') S.runEst = v.est;
+    }
+  } catch {}
+}
+
+// The settings a raster of the current run was started with: changing the panel during the run
+// does not change what the queue shows for it (or what it is written with). null when not in a run.
+function runFormFor(path) {
+  const f = S.runForms[fkey(path)];
+  return f && (jobActive() || S.runPlan.length) ? f : null;
+}
+function planFormFor(path) { return runFormFor(path) || formFor(path); }
+
+// Queue items grouped by the settings they are written with: one engine batch per group.
+function runGroups(items) {
+  const groups = new Map();
+  for (const x of items) {
+    const fm = formFor(x.path);
+    const key = JSON.stringify(PER_FILE_KEYS.map(k => fm[k]));
+    if (!groups.has(key)) groups.set(key, { form: fm, files: [], folders: [] });
+    (x.isdir ? groups.get(key).folders : groups.get(key).files).push(x.path);
+  }
+  return [...groups.values()];
 }
 
 // ── API & Formatting ─────────────────────────────────────────────────────────

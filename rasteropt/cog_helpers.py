@@ -118,6 +118,10 @@ class HelperMixin:
         except OSError:
             return 0.0
 
+    def _step_done(self, feedback, label, secs):
+        """Log how long one step of a file took, right when it ends."""
+        feedback.pushInfo('  {:<10}: {} took {}'.format('Time', label, self._fmt_time(secs)))
+
     @staticmethod
     def _fmt_time(secs):
         if secs >= 3600:

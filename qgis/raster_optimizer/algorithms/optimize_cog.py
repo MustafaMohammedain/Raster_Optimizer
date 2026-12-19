@@ -13,7 +13,7 @@ CODECS = [("AUTO", "Auto-route (a codec for each raster, by its data type)"),
           ("LERC", "LERC (lossless / error-bounded, any data type)"),
           ("LERC_DEFLATE", "LERC + DEFLATE (elevation / scientific)"),
           ("LERC_ZSTD", "LERC + ZSTD (elevation / scientific, fast)")]
-RESAMPLING = ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC"]
+RESAMPLING = ["AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"]   # new ones go last: saved models use positions
 # Resampling to a new pixel size: the desktop app's list, in its order
 PIXEL_RESAMPLING = [("AUTO", "Auto (average for imagery and DEMs, nearest for classes)"),
                     ("AVERAGE", "Average (downsample)"), ("BILINEAR", "Bilinear"), ("CUBIC", "Cubic"),
@@ -28,6 +28,7 @@ class OptimizeToCog(EngineAlgorithm):
     LEVEL = "LEVEL"
     QUALITY = "QUALITY"
     MAX_Z_ERROR = "MAX_Z_ERROR"
+    KEEP_LOSSLESS_LERC = "KEEP_LOSSLESS_LERC"
     BLOCKSIZE = "BLOCKSIZE"
     OVERVIEWS = "OVERVIEWS"
     RESAMPLING = "RESAMPLING"
@@ -83,6 +84,10 @@ class OptimizeToCog(EngineAlgorithm):
         self.addParameter(QgsProcessingParameterNumber(
             self.MAX_Z_ERROR, "LERC max error per pixel (0 = lossless)",
             double_type(), 0.0, minValue=0.0))
+        self.addParameter(advanced(QgsProcessingParameterBoolean(
+            self.KEEP_LOSSLESS_LERC,
+            "Keep LERC at max error 0 for float rasters (default: written as ZSTD with predictor 3, about half the size)",
+            False)))
         self.addParameter(QgsProcessingParameterEnum(self.BLOCKSIZE, "Tile size (px)",
                                                      [str(b) for b in BLOCKSIZES], defaultValue=1))
         self.addParameter(QgsProcessingParameterBoolean(self.OVERVIEWS, "Build overviews", True))
@@ -141,6 +146,7 @@ class OptimizeToCog(EngineAlgorithm):
             effort=LEVELS[self.parameterAsEnum(parameters, self.LEVEL, context)][0],
             jpeg_quality=self.parameterAsInt(parameters, self.QUALITY, context),
             max_z_error=self.parameterAsDouble(parameters, self.MAX_Z_ERROR, context),
+            keep_lossless_lerc=self.parameterAsBool(parameters, self.KEEP_LOSSLESS_LERC, context),
             blocksize=BLOCKSIZES[self.parameterAsEnum(parameters, self.BLOCKSIZE, context)],
             overviews=self.parameterAsBool(parameters, self.OVERVIEWS, context),
             resampling=RESAMPLING[self.parameterAsEnum(parameters, self.RESAMPLING, context)],
