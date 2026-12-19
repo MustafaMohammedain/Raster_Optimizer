@@ -190,3 +190,49 @@ print('CREATED_OK')
 
 if __name__ == "__main__":
     unittest.main()
+
+
+try:
+    from osgeo import gdal as _gdal
+except ImportError:  # pragma: no cover
+    _gdal = None
+
+
+@unittest.skipIf(_gdal is None, "GDAL Python bindings not installed")
+class TestEstimatorDirectIO(unittest.TestCase):
+    """GTIFF_DIRECT_IO is on only while the estimate runs, and does not change the result."""
+
+    @classmethod
+    def setUpClass(cls):
+        import numpy as np
+        from rasteropt import estimator
+        estimator.gdal = _gdal
+        cls.est = estimator
+        cls.tmp = tempfile.mkdtemp()
+        cls.path = os.path.join(cls.tmp, "strips_f32.tif")
+        ds = _gdal.GetDriverByName("GTiff").Create(cls.path, 1500, 1200, 1, _gdal.GDT_Float32,
+                                                   ["TILED=NO", "BLOCKYSIZE=1", "COMPRESS=NONE"])
+        yy, xx = np.mgrid[0:1200, 0:1500]
+        data = (np.sin(xx / 40.0) * np.cos(yy / 55.0) * 30 + yy * 0.01).astype("float32")
+        # raw bytes, not WriteArray: works even when GDAL's numpy bridge doesn't match numpy
+        ds.GetRasterBand(1).WriteRaster(0, 0, 1500, 1200, data.tobytes(), buf_type=_gdal.GDT_Float32)
+        ds = None
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _run(self, on):
+        old = self.est.DIRECT_IO
+        self.est.DIRECT_IO = on
+        try:
+            return self.est.estimate_raster(self.path, {"mode": "cog", "compression": "ZSTD"})
+        finally:
+            self.est.DIRECT_IO = old
+
+    def test_option_is_cleared_after_estimate(self):
+        self._run(True)
+        self.assertIsNone(_gdal.GetConfigOption("GTIFF_DIRECT_IO"))
+
+    def test_same_estimate_with_and_without(self):
+        self.assertEqual(self._run(True)["est_bytes"], self._run(False)["est_bytes"])

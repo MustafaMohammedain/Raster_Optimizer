@@ -27,6 +27,9 @@ TIME_BUDGET_S = 2.5            # stop adding samples after this (the range then 
 WORKERS = max(1, min(4, os.cpu_count() or 1))
 HEADER_BYTES = 4096
 TILE_ENTRY_BYTES = 16           # offset + byte count per tile (BigTIFF)
+# GDAL direct reads make sampling 2-12x faster on large uncompressed, strip-organized
+# sources. Set per thread and only here: in conversion they made writing ~50% slower.
+DIRECT_IO = os.environ.get('RASTEROPT_EST_DIRECT_IO', '1') != '0'
 
 
 _ids = itertools.count()
@@ -34,6 +37,23 @@ _ids = itertools.count()
 
 class EstimateError(Exception):
     pass
+
+
+def _set_local(key, value):
+    getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)(key, value)
+
+
+def _direct_io(fn):
+    """Run ``fn`` with GTIFF_DIRECT_IO on for the calling thread only."""
+    def wrapped(*args, **kwargs):
+        if not DIRECT_IO:
+            return fn(*args, **kwargs)
+        _set_local('GTIFF_DIRECT_IO', 'YES')
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _set_local('GTIFF_DIRECT_IO', None)
+    return wrapped
 
 
 def _tile_payload(ds):
@@ -152,6 +172,10 @@ def _window(cx, cy, size, w, h):
 
 def estimate_raster(path, cfg):
     """Estimate the output size of one raster for the settings in ``cfg``."""
+    return _direct_io(_estimate_raster)(path, cfg)
+
+
+def _estimate_raster(path, cfg):
     t0 = time.time()
     mode = cfg.get('mode') or 'cog'
     ds0 = gdal.Open(path, gdal.GA_ReadOnly)
@@ -235,7 +259,7 @@ def estimate_raster(path, cfg):
         for p in positions:
             if p not in samples:
                 rows.setdefault(p[1], []).append(p)
-        for result in pool.map(lambda row: [measure(*p) for p in sorted(row)], list(rows.values())):
+        for result in pool.map(_direct_io(lambda row: [measure(*p) for p in sorted(row)]), list(rows.values())):
             for key, val in result:
                 samples[key] = val
 
@@ -288,7 +312,8 @@ def estimate_raster(path, cfg):
             by_row = {}
             for t in sites:
                 by_row.setdefault(t[1], []).append(t)
-            pairs = [x for grp in pool.map(lambda row: [site(t) for t in row], list(by_row.values())) for x in grp]
+            run_rows = _direct_io(lambda row: [site(t) for t in row])
+            pairs = [x for grp in pool.map(run_rows, list(by_row.values())) for x in grp]
             p_full = sum(a for a, _b in pairs)
             p_small = sum(b for _a, b in pairs)
             if p_full > 0:

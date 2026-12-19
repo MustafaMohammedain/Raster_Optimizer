@@ -7,6 +7,7 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ### Desktop app
 - **Output size estimate by grid sampling:** the figure shown before a run is now measured. Real tiles spread over the whole raster (16, then up to 64, until the 95% range is within ±5% or about 2.5 s) are encoded with the exact settings of the writer, their compressed bytes are read from the TIFF tile table (mask tiles included), and the overview levels are measured at 2× and 4× against full resolution; headers and tile tables are added. The result is “≈ 120 MB (±6%)”. On 20 test rasters the median error was under 4%. It runs automatically after Inspect and when settings change, applies pixel size and clip, and replaces the fixed per-codec ratios and the centre-window dry-run. **Sample Dry-Run** is now **Re-measure**. Results and the log show the estimate next to the real size of each raster.
+- **Faster estimate on large uncompressed sources:** the estimator turns on GDAL direct reads (`GTIFF_DIRECT_IO`) for its own threads only, while it samples. Conversion never uses it (it made writing about 50% slower). Same estimate, faster on big strip-organized files such as raw drone exports. Set `RASTEROPT_EST_DIRECT_IO=0` to turn it off.
 - **One option builder:** new `rasteropt/cog_options.py` builds the COG creation options and the per-tile encode options for both the writer (`cog.py`) and the estimator, so estimates always use the writer's settings.
 - **Codec Advisor sizes include the overview pyramid** (measured per codec on the first sample window) instead of a fixed note.
 
@@ -30,6 +31,7 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ### Documentation & tests
 - **License upgrade & GitHub Pages showcase:** upgraded the project license from MIT to **GNU GPL-3.0-or-later** (`GPL-3.0-or-later`, with commercial licensing available) across the desktop app, QGIS plugin, and RustGIS plugin; added the self-contained interactive v1.0.6 GitHub Pages showcase (`docs/index.html`) and Pages deployment workflow.
+- **Tests on every push:** new `.github/workflows/tests.yml` runs `tests/` and `rustgis/tests/` on a conda-forge GDAL, and checks the built QGIS plugin with Bandit, detect-secrets and flake8 (errors only).
 - New `docs/parity.md`: what each front-end (desktop, CLI, QGIS, RustGIS) offers, the defaults that still differ, and what is left (clip in RustGIS).
 - New `tests/test_cross_engine.py`: the same rasters through the GDAL engine and the rasterio engine must give the same codec and sizes within 2 percent (5 percent for DEFLATE, which depends on each build's zlib). New `tests/test_fourth_band.py`. The QGIS test now finds OSGeo4W's Processing plugin, and checks the new options, Inspect, the Codec Advisor and the workspace (47 checks).
 
