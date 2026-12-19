@@ -3,6 +3,13 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- **Animated logo:** the empty-queue screen in the app, the docs site and the README now show an animated
+  logo: the raster is cut into tiles, overview levels are added, and the compressed tiles stream out.
+  It stays still when the system asks for reduced motion. The header, favicon and icons stay static.
+- **Docs site:** the version shown is now 1.1.0.
+
 ## 1.1.0 — 2026-12-19
 
 ### Desktop app

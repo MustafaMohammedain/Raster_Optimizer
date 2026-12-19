@@ -73,6 +73,8 @@ Both are seeded and give the same output on every run. The repository's SVG and 
 carry C2PA content credentials (provenance metadata) added when they were saved, so they can differ
 from a fresh output in that metadata only.
 
+The animated logo, `rasteropt/web/icon-animated.svg`, is drawn by hand and not made by `artwork.py`. `docs/assets/img/logo-animated.svg` is a copy of it. It is shown on the app's empty-queue screen, in the docs hero and at the top of the README; the header, favicon, `.ico` and QGIS icon stay static. Its animation runs only when the system allows motion, and its resting state is the static logo. A test checks that it ends on the same shapes as `icon.svg` and that both copies are identical, so if you change the logo in `artwork.py`, update the animated file too.
+
 `docs/images/icon-alt-fh6a.svg` is an alternative logo ("Quadtree Stream") that is not used. It is
 kept as an option for a future change of `rasteropt/web/icon.svg`.
 

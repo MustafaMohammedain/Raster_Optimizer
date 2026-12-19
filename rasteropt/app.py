@@ -61,7 +61,7 @@ MODES = {
 
 # the interface script comes in parts (web/js/NN-name.js), loaded in order by index.html
 JS_PARTS = sorted("js/" + p.name for p in (WEB / "js").glob("*.js"))
-STATIC = {"app.css", "icon.svg", "fonts/outfit.woff", "fonts/geistmono.woff2", *JS_PARTS}
+STATIC = {"app.css", "icon.svg", "icon-animated.svg", "fonts/outfit.woff", "fonts/geistmono.woff2", *JS_PARTS}
 
 
 def _build_id():

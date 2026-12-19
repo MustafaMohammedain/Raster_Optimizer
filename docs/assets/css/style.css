@@ -145,6 +145,9 @@ header .options button[aria-pressed=true]::before{content:"";display:inline-bloc
 .hero-title-group h1{margin:10px 0 8px}
 .hero-sub{font-size:17px;color:var(--sub);max-width:610px}
 .hero-cta{display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.hero-mark{margin:0 0 6px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.hero-mark img{display:block;width:128px;height:128px}
+.hero-mark figcaption{font-size:12px;color:var(--sub);white-space:nowrap}
 .actions{gap:10px;flex-wrap:wrap}
 .meta{font-size:13px;color:var(--dim)}
 
@@ -470,6 +473,8 @@ th{background:var(--back);color:var(--sub);font-family:var(--mono);font-size:12.
 @media(max-width:920px){
   .hero-top{flex-direction:column;align-items:flex-start}
   .hero-cta{align-items:flex-start}
+  .hero-mark{align-items:flex-start}
+  .hero-mark img{width:88px;height:88px}
   .slide-stage{grid-template-columns:1fr;padding:18px 16px}
   .slide-stage>.slide-arrow{display:none}
   .slide-body{grid-template-columns:minmax(0,1fr);gap:20px}
