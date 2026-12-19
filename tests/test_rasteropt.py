@@ -150,9 +150,12 @@ class TestPureLogic(unittest.TestCase):
             self.assertIn('"%s"' % shape, animated, shape)
         self.assertIn("prefers-reduced-motion: no-preference", animated)
         self.assertNotIn("<script", animated.lower())
+        # compare the drawing only: a saved SVG may carry C2PA content credentials (see development.md)
+        def drawing(text):
+            text = re.sub(r"<metadata>.*?</metadata>", "", text.replace("\r\n", "\n"), flags=re.S)
+            return re.sub(r'\s+xmlns:c2pa="[^"]*"', "", text).strip()
         docs_copy = PROJECT_DIR / "docs" / "assets" / "img" / "logo-animated.svg"
-        self.assertEqual(docs_copy.read_text(encoding="utf-8").replace("\r\n", "\n"),
-                         animated.replace("\r\n", "\n"))
+        self.assertEqual(drawing(docs_copy.read_text(encoding="utf-8")), drawing(animated))
 
     def test_help_and_version_do_not_start_the_app(self):
         # "--help" and "--version" print and exit; an early build started the server instead
