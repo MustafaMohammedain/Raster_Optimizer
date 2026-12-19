@@ -5,6 +5,10 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ## Unreleased
 
+- **All-in-one Windows download (preview):** `RasterOptimizer-<version>-win64-preview.zip` needs no
+  QGIS, Python or GDAL. Unzip it and run `Raster Optimizer.exe`: it starts an embeddable Python 3.13
+  that carries GDAL, numpy and Tk. Built and smoke-tested on a clean Windows machine by the new
+  "Windows download" workflow, and attached to each release. Not code-signed yet.
 - **Animated logo:** the empty-queue screen in the app, the docs site and the README now show an animated
   logo: the raster is cut into tiles, overview levels are added, and the compressed tiles stream out.
   It stays still when the system asks for reduced motion. The header, favicon and icons stay static.

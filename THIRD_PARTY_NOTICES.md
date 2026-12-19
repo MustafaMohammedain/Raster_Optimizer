@@ -18,6 +18,18 @@ Raster Optimizer runs [GDAL](https://gdal.org) (MIT license) through its Python 
 whichever GDAL environment you select: OSGeo4W, QGIS, Conda or a GDAL wheel. NumPy is used when it is
 present. Neither is included in this repository.
 
+## Windows download (preview)
+
+The all-in-one Windows zip, built by `tools/build_windows.ps1`, redistributes these components
+unmodified. Each keeps its own licence, which is included in the zip next to it:
+
+| Component | Licence | Licence file in the zip |
+|---|---|---|
+| [Python](https://www.python.org) (embeddable package) | PSF License | `python\LICENSE.txt` |
+| [GDAL](https://gdal.org) and [PROJ](https://proj.org), from the [geospatial-wheels](https://github.com/cgohlke/geospatial-wheels) GDAL wheel | MIT, with the notices of the libraries the wheel bundles | `python\Lib\site-packages\gdal-*.dist-info` |
+| [NumPy](https://numpy.org) | BSD 3-Clause, with bundled-library notices | `python\Lib\site-packages\numpy-*.dist-info` |
+| [Tcl/Tk](https://www.tcl-lang.org) (from the python.org Python, for the file dialogs) | Tcl/Tk license (BSD-style) | `python\tcl\tcl8.6\license.terms` |
+
 ## Images
 
 The logo and the UI screenshots in `docs/images/` are generated from synthetic data by

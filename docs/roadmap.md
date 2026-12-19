@@ -31,8 +31,11 @@ Found on a real 8-gigapixel drone delivery (Pix4D, Wingtra Comite Dam, December 
   3.44 LTR and QGIS 4, then publish.
 - **Clip in the RustGIS plugin.** The registry allows a vector reader in `requirements.txt`; see
   [parity.md](parity.md).
-- **All-in-one Windows download (studied December 2026; worth doing).** For PCs with neither QGIS
-  nor Python, which today cannot run the app at all. Plan:
+- **All-in-one Windows download: preview built (December 2026).** For PCs with neither QGIS nor
+  Python. The unsigned zip is now built and smoke-tested by `tools/build_windows.ps1` and the
+  "Windows download" workflow (see [development.md](development.md)). Still to do: try it on PCs
+  with no Python or QGIS, measure start-up time, then the installer, Store listing and signing below.
+  The original plan:
   - *Build*: not a PyInstaller one-file EXE (it unpacks to a temp folder at every start, which is
     slow with GDAL's DLLs and is a common antivirus false-positive trigger). Instead a folder app:
     the official embeddable Python, the pinned Windows GDAL wheel from cgohlke/geospatial-wheels
