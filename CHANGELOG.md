@@ -5,6 +5,10 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ## Unreleased
 
+- **Native app window (prototype):** `--native` opens the same interface in a window of its own
+  (pywebview and Microsoft's WebView2) instead of an Edge / Chrome app window: its own taskbar entry
+  and icon, and native Windows file dialogs. Opt-in; without pywebview or WebView2 the app opens its
+  usual window. The Windows download includes it, with a "native window preview" shortcut.
 - **All-in-one Windows download (preview):** `RasterOptimizer-<version>-win64-preview.zip` needs no
   QGIS, Python or GDAL. Unzip it and run `Raster Optimizer.exe`: it starts an embeddable Python 3.13
   that carries GDAL, numpy and Tk. Built and smoke-tested on a clean Windows machine by the new

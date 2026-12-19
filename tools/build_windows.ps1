@@ -80,6 +80,8 @@ Set-Content -Path $pth.FullName -Encoding ascii -Value @($zipName, ".", "Lib", "
 # 3. GDAL and numpy, unpacked by the host's pip into the bundle (nothing is installed on the host)
 $site = Join-Path $py "Lib\site-packages"
 Run "Unpack GDAL and numpy" { & $HostPython -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --target $site $wheel "numpy>=2,<3" }
+# pywebview (with pythonnet) for the native app window, a prototype started with --native
+Run "Unpack pywebview" { & $HostPython -m pip install --disable-pip-version-check --only-binary=:all: --target $site "pywebview>=5,<7" }
 
 # 4. Tk for the native file dialogs (the embeddable Python has no tkinter)
 Copy-Item (Join-Path $hostPrefix "Lib\tkinter") (Join-Path $py "Lib\tkinter") -Recurse
@@ -102,7 +104,12 @@ Run "Compile Raster Optimizer.exe" {
     & $csc /nologo /target:winexe /optimize+ "/win32icon:Raster Optimizer.ico" /r:System.Windows.Forms.dll "/out:$(Join-Path $stage 'Raster Optimizer.exe')" $src
 }
 
-# 7. Read me
+# 7. Read me, and a double-click file to try the native window (prototype)
+Set-Content (Join-Path $stage "Raster Optimizer (native window preview).cmd") -Encoding ascii -Value @(
+    "@echo off",
+    "rem Opens Raster Optimizer in its own native window (pywebview + WebView2) instead of an Edge window.",
+    "rem A prototype: if it does not open, use Raster Optimizer.exe.",
+    'start "" "%~dp0python\pythonw.exe" "%~dp0app\Raster Optimizer.pyw" --native %*')
 (Get-Content tools\windows_bundle\README.txt -Raw).Replace("__VERSION__", $version).Replace("__PYTHON__", $PyEmbed).Replace("__GDAL__", $gdalVersion) |
     Set-Content (Join-Path $stage "README.txt") -Encoding utf8
 

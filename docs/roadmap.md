@@ -18,6 +18,16 @@ Found on a real 8-gigapixel drone delivery (Pix4D, Wingtra Comite Dam, December 
 
 ## Next
 
+- **Native app window (prototype on the `native-window` branch, December 2026).** Today the interface
+  runs in an Edge / Chrome `--app` window over a local web server, with Tk for the file dialogs. The
+  interface itself stays as it is (HTML, CSS and JavaScript). What changes is the window: pywebview
+  shows it in a native window through WebView2, the Edge engine built into Windows, with its own
+  taskbar entry and icon, native Windows file dialogs and a close event the app hears directly. The
+  prototype still loads the local server's address and is opt-in (`--native`). If it holds up: make
+  it the default in the Windows download, drop Tk from the bundle, and then consider pywebview's
+  JavaScript-to-Python bridge in place of the HTTP API, keeping the server for Linux and the command
+  line. Not planned: Electron or Tauri (a rewrite of the packaging for little gain) or Qt (a rewrite
+  of the interface).
 - **Exact NoData with lossy codecs (opt-in).** Today JPEG and WebP can change pixel values beside
   NoData areas; the app warns about this ("NoData edges"). An option would write a mask from the
   NoData value so the edge stays exact.

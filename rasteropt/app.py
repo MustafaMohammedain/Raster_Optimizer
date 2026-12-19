@@ -132,6 +132,7 @@ USAGE = """Raster Optimizer {version}
   python -m rasteropt                  open the app in an Edge / Chrome app window
   python -m rasteropt FILE_OR_FOLDER   open the app with these rasters in the list
   python -m rasteropt --no-browser     start the local server only and print its address
+  python -m rasteropt --native         open it in a native window instead (prototype; needs pywebview)
   python -m rasteropt --port N         listen on port N (default {port}; 0 = any free port)
   python -m rasteropt --cli --help     batch tools without the app: cog, compress, inspect, bench
 """
@@ -1190,11 +1191,14 @@ class AppState:
 
     @staticmethod
     def pick(kind, initial=""):
-        if not _has_tk():
-            raise AppError("nodialog")
         init = initial if initial and os.path.isdir(initial) else None
         if initial and os.path.isfile(initial):
             init = os.path.dirname(initial)
+        from . import native_window
+        if native_window.WINDOW is not None:        # native window: native Windows dialogs
+            return native_window.pick(kind, init)
+        if not _has_tk():
+            raise AppError("nodialog")
 
         def run_dlg(root):
             from tkinter import filedialog as fd
@@ -1437,6 +1441,8 @@ def page_closed():
 
 def shutdown(reason="Quit pressed"):
     event_log("Server exiting: " + reason)
+    from . import native_window
+    native_window.close()
     try:
         with open(LOCK_FILE, "r", encoding="utf-8") as fh:
             if json.load(fh).get("pid") == os.getpid():
@@ -1593,10 +1599,28 @@ def main(argv=None):
     event_log("{} {} running at http://127.0.0.1:{}/".format(APP_TITLE, __version__, PORT))
     log(url)
     threading.Thread(target=watchdog, daemon=True).start()
-    if not no_browser:
-        threading.Timer(0.35, open_ui, args=(url,)).start()
+    from . import native_window
+    native = not no_browser and native_window.wanted(args) and native_window.available()
     try:
-        SERVER.serve_forever(poll_interval=0.5)
+        if native:
+            # the native window needs the main thread, so the server runs beside it
+            server = threading.Thread(target=SERVER.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+            server.start()
+            opened = native_window.run(url, APP_TITLE, STATE.settings.get("window") or {},
+                                       str(HERE.parent / "Raster Optimizer.ico"),
+                                       os.path.join(DATA_DIR, "webview"), page_closed)
+            if opened:
+                event_log("Native window closed.")
+            else:
+                event_log("Native window unavailable (pywebview or WebView2 missing); opening the browser window.")
+                open_ui(url)
+            # a batch keeps the server running after the window closes, as with the browser window
+            while server.is_alive():
+                server.join(0.5)
+        else:
+            if not no_browser:
+                threading.Timer(0.35, open_ui, args=(url,)).start()
+            SERVER.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:

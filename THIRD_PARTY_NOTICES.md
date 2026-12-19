@@ -28,6 +28,7 @@ unmodified. Each keeps its own licence, which is included in the zip next to it:
 | [Python](https://www.python.org) (embeddable package) | PSF License | `python\LICENSE.txt` |
 | [GDAL](https://gdal.org) and [PROJ](https://proj.org), from the [geospatial-wheels](https://github.com/cgohlke/geospatial-wheels) GDAL wheel | MIT, with the notices of the libraries the wheel bundles | `python\Lib\site-packages\gdal-*.dist-info` |
 | [NumPy](https://numpy.org) | BSD 3-Clause, with bundled-library notices | `python\Lib\site-packages\numpy-*.dist-info` |
+| [pywebview](https://pywebview.flowrl.com) and [pythonnet](https://pythonnet.github.io), with their dependencies (bottle, proxy_tools, clr_loader, cffi, pycparser), for the native window prototype | BSD 3-Clause (pywebview), MIT (pythonnet and the others) | `python\Lib\site-packages\*.dist-info` |
 | [Tcl/Tk](https://www.tcl-lang.org) (from the python.org Python, for the file dialogs) | Tcl/Tk license (BSD-style) | `python\tcl\tcl8.6\license.terms` |
 
 ## Images

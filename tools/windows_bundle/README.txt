@@ -14,6 +14,10 @@ Start
 
 The app opens in an Edge or Chrome app window. Closing that window stops it.
 
+To try the app in its own native window instead (a prototype), double-click
+"Raster Optimizer (native window preview).cmd". It shows the same interface,
+with native Windows file dialogs.
+
 Windows SmartScreen
 -------------------
 The exe is not code-signed yet, so Windows may show "Windows protected your
@@ -37,5 +41,7 @@ keep their own licences, which travel with them:
   Python (PSF)        python\LICENSE.txt
   GDAL and PROJ (MIT) python\Lib\site-packages\gdal-*.dist-info
   numpy (BSD)         python\Lib\site-packages\numpy-*.dist-info
+  pywebview (BSD), pythonnet (MIT) and their dependencies
+                      python\Lib\site-packages\*.dist-info
   Tcl/Tk (BSD-style)  python\tcl\tcl8.6\license.terms
 See app\THIRD_PARTY_NOTICES.md for the full list.
