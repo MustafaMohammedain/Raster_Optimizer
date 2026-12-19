@@ -1,6 +1,7 @@
 # Builds the all-in-one Windows download (preview) with tools/build_windows.ps1 on a clean Windows
-# machine, runs its smoke test, and keeps the zip as a download on the run's page. On a version tag
-# (v*) it also attaches the zip to that GitHub release.
+# machine: the zip and the setup file. Tests the folder, then installs the setup silently, tests the
+# installed copy and uninstalls it. Keeps both files as a download on the run's page; on a version
+# tag (v*) it also attaches them to that GitHub release.
 name: Windows download
 
 on:
@@ -32,15 +33,23 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Build and smoke-test the bundle
+      - name: Make sure Inno Setup is installed
+        shell: pwsh
+        run: |
+          $found = (Get-Command iscc.exe -ErrorAction SilentlyContinue) -or (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") -or (Test-Path "$env:ProgramFiles\Inno Setup 7\ISCC.exe")
+          if (-not $found) { choco install innosetup -y --no-progress }
+
+      - name: Build and test the zip and the setup file
         id: build
         shell: pwsh
-        run: ./tools/build_windows.ps1 -HostPython python -PyEmbed $env:PY_EMBED -WheelsRelease $env:WHEELS_RELEASE -GdalWheel $env:GDAL_WHEEL -Test
+        run: ./tools/build_windows.ps1 -HostPython python -PyEmbed $env:PY_EMBED -WheelsRelease $env:WHEELS_RELEASE -GdalWheel $env:GDAL_WHEEL -Setup -Test
 
       - uses: actions/upload-artifact@v4
         with:
           name: RasterOptimizer-win64-preview
-          path: ${{ steps.build.outputs.zip }}
+          path: |
+            ${{ steps.build.outputs.zip }}
+            ${{ steps.build.outputs.setup }}
           if-no-files-found: error
 
       - name: Attach to the release
@@ -56,4 +65,4 @@ jobs:
             Start-Sleep -Seconds 15
           }
           if ($LASTEXITCODE -ne 0) { Write-Error "No release for $env:GITHUB_REF_NAME"; exit 1 }
-          gh release upload $env:GITHUB_REF_NAME "${{ steps.build.outputs.zip }}" --clobber
+          gh release upload $env:GITHUB_REF_NAME "${{ steps.build.outputs.zip }}" "${{ steps.build.outputs.setup }}" --clobber

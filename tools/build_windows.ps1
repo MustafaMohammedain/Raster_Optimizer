@@ -1,8 +1,10 @@
 <#
 Builds the all-in-one Windows download (preview): a folder with a small launcher exe, the app, and an
 embeddable Python with GDAL, numpy and Tk, zipped as dist\win\RasterOptimizer-<version>-win64-preview.zip.
+With -Setup it also builds RasterOptimizer-<version>-win64-preview-setup.exe from the same folder with
+Inno Setup (tools\windows_bundle\setup.iss).
 
-    pwsh tools\build_windows.ps1 -HostPython C:\Python313\python.exe -Test
+    pwsh tools\build_windows.ps1 -HostPython C:\Python313\python.exe -Setup -Test
 
 -HostPython must be a full python.org Python of the same minor version as -PyEmbed (3.13): it runs pip
 to unpack the wheels and lends its Tk files, which the embeddable Python does not have. Nothing is
@@ -14,6 +16,7 @@ param(
     [string]$WheelsRelease = "v2026.11.14",                       # keep equal to engine.PINNED_WHEELS_RELEASE
     [string]$GdalWheel = "gdal-3.13.3-cp313-cp313-win_amd64.whl",
     [string]$Out = "dist\win",
+    [switch]$Setup,
     [switch]$Test
 )
 $ErrorActionPreference = "Stop"
@@ -25,6 +28,19 @@ function Run([string]$what, [scriptblock]$block) {
     Write-Host "== $what"
     & $block
     if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
+}
+
+# Smoke test with a Python of the bundle, in a clean environment: only System32 on PATH, and no
+# PYTHONHOME / PYTHONPATH / GDAL_DATA / PROJ data that could hide a missing file
+function Invoke-Smoke([string]$what, [string]$pythonExe, [string]$version) {
+    $saved = @{}
+    foreach ($k in "PATH", "PYTHONHOME", "PYTHONPATH", "GDAL_DATA", "PROJ_LIB", "PROJ_DATA") { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) }
+    $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+    try {
+        Run $what { & $pythonExe (Join-Path $repo "tools\windows_bundle\smoke_test.py") $version }
+    } finally {
+        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+    }
 }
 
 $version = [regex]::Match((Get-Content rasteropt\__init__.py -Raw), '__version__\s*=\s*"([^"]+)"').Groups[1].Value
@@ -90,17 +106,8 @@ Run "Compile Raster Optimizer.exe" {
 (Get-Content tools\windows_bundle\README.txt -Raw).Replace("__VERSION__", $version).Replace("__PYTHON__", $PyEmbed).Replace("__GDAL__", $gdalVersion) |
     Set-Content (Join-Path $stage "README.txt") -Encoding utf8
 
-# 8. Smoke test in a clean environment: only System32 on PATH, no PYTHONHOME / PYTHONPATH / GDAL_DATA
-if ($Test) {
-    $saved = @{}
-    foreach ($k in "PATH", "PYTHONHOME", "PYTHONPATH", "GDAL_DATA", "PROJ_LIB", "PROJ_DATA") { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) }
-    $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
-    try {
-        Run "Smoke test" { & (Join-Path $py "python.exe") tools\windows_bundle\smoke_test.py $version }
-    } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
-    }
-}
+# 8. Smoke test of the folder
+if ($Test) { Invoke-Smoke "Smoke test" (Join-Path $py "python.exe") $version }
 
 # 9. Zip (Windows' own tar writes zip files)
 $zip = Join-Path $Out "RasterOptimizer-$version-win64-preview.zip"
@@ -110,3 +117,47 @@ $folderMB = [math]::Round(((Get-ChildItem $stage -Recurse -File | Measure-Object
 $zipMB = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Write-Host "Built $zip  ($zipMB MB zipped, $folderMB MB unzipped)"
 if ($env:GITHUB_OUTPUT) { "zip=$zip" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT }
+
+# 10. Setup file (Inno Setup), from the same folder
+if ($Setup) {
+    $iscc = @(
+        (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source,
+        "$env:ProgramFiles\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { throw "Inno Setup was not found. Install it from https://jrsoftware.org/isdl.php (free), then run this again." }
+    $outAbs = (Resolve-Path $Out).Path
+    $stageAbs = (Resolve-Path $stage).Path
+    Run "Build setup ($iscc)" { & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$stageAbs" "/DRepoDir=$repo" "/O$outAbs" tools\windows_bundle\setup.iss }
+    $setupExe = Join-Path $Out "RasterOptimizer-$version-win64-preview-setup.exe"
+    if (-not (Test-Path $setupExe)) { throw "Inno Setup did not write $setupExe" }
+
+    if ($Test) {
+        # install silently for this user, test the installed copy, then uninstall and check it is gone
+        $dir = Join-Path $env:TEMP "ro_setup_test"
+        $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Raster Optimizer.lnk"
+        if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+        Write-Host "== Install silently to $dir"
+        $p = Start-Process $setupExe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$dir" -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Setup exit code $($p.ExitCode)" }
+        foreach ($f in "Raster Optimizer.exe", "python\python.exe", "app\Raster Optimizer.pyw", "unins000.exe") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "Installed copy is missing $f" }
+        }
+        if (-not (Test-Path $menu)) { throw "Start-menu shortcut missing: $menu" }
+        Write-Host "PASS  installed files and Start-menu shortcut"
+        Invoke-Smoke "Smoke test of the installed copy" (Join-Path $dir "python\python.exe") $version
+
+        Write-Host "== Uninstall silently"
+        Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait | Out-Null
+        # the uninstaller hands over to a copy of itself in TEMP, so wait until the install is gone
+        for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir "unins000.exe")); $i++) { Start-Sleep -Seconds 1 }
+        $left = if (Test-Path $dir) { @(Get-ChildItem $dir -Recurse -File) } else { @() }
+        if ($left.Count -gt 0) { throw "Uninstall left $($left.Count) file(s), e.g. $($left[0].FullName)" }
+        if (Test-Path $menu) { throw "Uninstall left the Start-menu shortcut" }
+        Write-Host "PASS  uninstall removed the files and the shortcut"
+    }
+    $setupMB = [math]::Round((Get-Item $setupExe).Length / 1MB, 1)
+    Write-Host "Built $setupExe  ($setupMB MB)"
+    if ($env:GITHUB_OUTPUT) { "setup=$setupExe" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT }
+}
