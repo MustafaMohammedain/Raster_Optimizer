@@ -127,7 +127,7 @@ function fileIssues(inf, path, form = null) {
     else if (inf.nbits === 1) iss.push({ lvl: 'err', msg: '1-bit not JPEG' });
     else if (inf.bands && ![1, 3, 4].includes(inf.bands)) iss.push({ lvl: 'err', msg: `${inf.bands} bands: no JPEG` });
     else if (inf.bands === 4 && !inf.alpha_last) iss.push({ lvl: 'warn', msg: 'Band 4 lossy', tip: nirTip + ' JPEG keeps all 4 bands, all lossy.' });
-    else if (inf.bands === 4 && inf.alpha_suspect) iss.push({ lvl: 'warn', msg: 'Alpha looks like data', tip: 'Band 4 is marked as alpha, but most of its values are neither 0 nor 255 (e.g. NIR). JPEG keeps only an on/off mask from it.' });
+    else if (inf.bands === 4 && inf.alpha_suspect) iss.push({ lvl: 'warn', msg: 'Alpha looks like data', tip: 'Band 4 is marked as alpha, but it holds values other than 0 and 255 (e.g. NIR)' + (inf.alpha_check ? ' (' + inf.alpha_check + ')' : '') + '. JPEG keeps only an on/off mask from it.' });
   } else if (comp === 'WEBP') {
     if (inf.dtype && inf.dtype !== 'Byte') iss.push({ lvl: 'err', msg: `Needs Byte (${inf.dtype})` });
     else if (inf.has_color_table) iss.push({ lvl: 'err', msg: 'Palette not WebP' });

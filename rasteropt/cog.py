@@ -514,7 +514,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         dtype_nm = gdal.GetDataTypeName(data_type)
         # only a LAST band marked as alpha is transparency (a 4th NIR band is data)
         alpha_last = src_ds.GetRasterBand(n_bands).GetColorInterpretation() == gdal.GCI_AlphaBand
-        alpha_suspect = alpha_last and verify.alpha_looks_like_data(src_ds)
+        alpha_suspect, alpha_detail = verify.alpha_check(src_ds) if alpha_last else (False, '')
         if getattr(self, '_auto_route', False):
             # a band marked alpha that holds data-like values is not routed to JPEG
             compress = route_codec(dtype_nm, n_bands, has_color_table=pal, nbits=nbits,
@@ -734,10 +734,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                     '  NOTE: RGBA + JPEG -- RGB stored as YCbCr JPEG, '
                     'alpha becomes an internal transparency mask (on/off)')
                 if alpha_suspect and not warped:
-                    feedback.pushInfo(
-                        '  WARNING: band 4 is marked as alpha, but most of its values are neither 0 nor 255 - '
-                        'if it is data (e.g. NIR) it will be lost: JPEG keeps only an on/off mask. '
-                        'Use a lossless codec to keep it.')
+                    feedback.pushInfo(verify.alpha_warning(n_bands, alpha_detail))
             elif n_bands == 4 and compress == 'JPEG':
                 feedback.pushInfo(
                     '  WARNING: band 4 is not an alpha band - all 4 bands are JPEG-compressed '
