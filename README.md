@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="rasteropt/web/icon.svg" width="96" height="96" alt="">
+  <img src="rasteropt/web/icon-animated.svg" width="120" height="120" alt="">
 </p>
 
 <h1 align="center">Raster Optimizer</h1>

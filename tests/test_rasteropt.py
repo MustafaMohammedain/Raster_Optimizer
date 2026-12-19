@@ -138,6 +138,22 @@ class TestPureLogic(unittest.TestCase):
         for url in re.findall(r'url\("/web/([^"]+)"\)', css):
             self.assertIn(url, ro_app.STATIC, url)
 
+    def test_animated_logo_ends_on_the_static_logo(self):
+        # the hand-drawn animated logo must rest on the same shapes as icon.svg (made by artwork.py),
+        # only animate when motion is allowed, and the docs copy must be the same file
+        web = PROJECT_DIR / "rasteropt" / "web"
+        static = (web / "icon.svg").read_text(encoding="utf-8")
+        animated = (web / "icon-animated.svg").read_text(encoding="utf-8")
+        shapes = re.findall(r'(?:\bd|points)="([^"]+)"', static)
+        self.assertGreater(len(shapes), 10)
+        for shape in shapes:
+            self.assertIn('"%s"' % shape, animated, shape)
+        self.assertIn("prefers-reduced-motion: no-preference", animated)
+        self.assertNotIn("<script", animated.lower())
+        docs_copy = PROJECT_DIR / "docs" / "assets" / "img" / "logo-animated.svg"
+        self.assertEqual(docs_copy.read_text(encoding="utf-8").replace("\r\n", "\n"),
+                         animated.replace("\r\n", "\n"))
+
     def test_help_and_version_do_not_start_the_app(self):
         # "--help" and "--version" print and exit; an early build started the server instead
         from rasteropt import __version__
