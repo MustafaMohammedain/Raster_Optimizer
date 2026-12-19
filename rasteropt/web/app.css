@@ -924,3 +924,4 @@ dialog textarea{width:100%;padding:12px 14px;border-radius:var(--r-ctl);border:1
 .mini-check input{accent-color:var(--red);transform:translateY(1px)}
 .mini-check span{color:var(--muted)}
 .whisper.warn{color:var(--warn);margin-top:4px}
+.q-plan .est.grows,.est.grows{color:var(--warn);font-weight:600}

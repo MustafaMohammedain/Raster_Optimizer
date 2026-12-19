@@ -498,18 +498,20 @@ class ClipMixin:
         nb = src_ds.RasterCount
         bps = max(1, gdal.GetDataTypeSize(src_ds.GetRasterBand(1).DataType) // 8)
         need_mb = (c1 - c0) * (r1 - r0) * nb * bps / 1048576.0
-        # RASTEROPT_CLIP_TEMP=zstd: keep the temporary crop ZSTD-1 compressed (less disk traffic, more CPU).
-        # Being measured on large rasters; the default stays uncompressed until it is shown to be faster.
-        packed = os.environ.get('RASTEROPT_CLIP_TEMP', '').lower() == 'zstd' and self._zstd_available()
-        if packed:
-            need_mb *= 0.6
+        # The temporary crop is kept ZSTD-1 compressed (lossless): less disk traffic, and the pyramids can then
+        # be built on all threads. Measured on a 4.3 GB DSM: whole run 118 s against 156-159 s uncompressed.
+        # RASTEROPT_CLIP_TEMP=raw keeps it uncompressed. The free-space check and the BigTIFF choice still use
+        # the uncompressed size, since some data barely compresses.
+        packed = (os.environ.get('RASTEROPT_CLIP_TEMP', '').lower() not in ('raw', 'uncompressed', 'none', '0')
+                  and self._zstd_available())
         free_mb = self._free_disk_mb(output_folder)
         if free_mb is not None and free_mb < need_mb * 1.15 + 1024:
             feedback.pushInfo('  Clipping  : not enough free space for the fast clip ({:.1f} GB needed, '
                               '{:.1f} GB free) - using the slower one'.format(need_mb / 1024.0, free_mb / 1024.0))
             return None
         msg = ('  Clipping  : {} polygon(s) from "{}", outside NoData = {} (fast: crop {}x{} px, '
-               'then mask; {:.1f} GB temporary' + (', ZSTD-1 compressed' if packed else '') + ')...')
+               'then mask; ' + ('up to ' if packed else '') + '{:.1f} GB temporary'
+               + (', ZSTD-1 compressed' if packed else '') + ')...')
         feedback.pushInfo(msg.format(n_poly, layer_label or layer, nodata, c1 - c0, r1 - r0, need_mb / 1024.0))
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)

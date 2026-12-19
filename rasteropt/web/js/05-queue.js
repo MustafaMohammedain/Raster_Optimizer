@@ -82,6 +82,18 @@ function codecTargets() {
   return items.filter(x => !x.isdir).map(x => ({ path: x.path, inf: S.finfo[fkey(x.path)] })).filter(t => t.inf && t.inf.ok);
 }
 
+// The lossy codec a source is stored with ('WebP', 'JPEG 2000', ...), or '' when it is lossless or unknown.
+// LERC counts: its max error is not recorded in the file, and lossy LERC is the common case.
+function sourceLossyName(inf) {
+  const c = String(inf.compression || '').toUpperCase(), d = String(inf.driver_short || '').toUpperCase();
+  if (/^JP2|JPEG2000/.test(d) || /JP2|JPEG2000/.test(c)) return 'JPEG 2000';
+  if (d === 'JPEG' || c === 'JPEG' || c === 'YCBCR JPEG') return 'JPEG';
+  if (c === 'WEBP') return 'WebP';
+  if (c.startsWith('LERC')) return 'LERC';
+  if (d === 'ECW' || d === 'MRSID' || d === 'JP2ECW' || d === 'JP2KAK') return d === 'MRSID' ? 'MrSID' : d;
+  return '';
+}
+
 function fileIssues(inf, path, form = null) {
   const f = form || (path ? formFor(path) : S.form), iss = [];
   const cb = path ? S.clipByFile[fkey(path)] : null;
@@ -92,6 +104,16 @@ function fileIssues(inf, path, form = null) {
     else if (cb.status === 'inside') iss.push({ lvl: 'ok', msg: 'Inside clip', tip: cb.detail });
   }
   if (!inf || !inf.ok) return iss;
+  // A source stored lossy (JPEG, WebP, JPEG 2000, LERC) holds far fewer bytes than its decoded pixels:
+  // writing those pixels losslessly usually makes the file larger (showcase: JPEG 2000 tiles grew 9x)
+  const plannedCodec = f.auto_route ? routedCodecFor(inf, f) : f.compression;
+  const plannedLossy = LOSSY.has(plannedCodec) || isLercLossy(plannedCodec, f.auto_route && LERC.has(plannedCodec) ? 0.01 : f.max_z_error);
+  const srcLossy = sourceLossyName(inf);
+  if (srcLossy && plannedCodec && !plannedLossy) {
+    iss.push({ lvl: 'warn', msg: 'May grow', tip: `The source is stored as ${srcLossy}, which is far smaller than its pixels. `
+      + 'Written losslessly, those pixels usually take more space than the source. Choose Lossy (or LERC for elevation), '
+      + 'or keep the source if it is already small enough.' });
+  }
   if (f.auto_route) {
     const routed = routedCodecFor(inf, f);
     if (routed && !iss.some(x => x.lvl === 'err')) iss.push({ lvl: 'acc', msg: `Auto → ${routed}` });
@@ -245,8 +267,9 @@ function queuePlan(f, inf, dr) {
       + (est ? `<span class="est" title="Estimated before the run started">≈ ${fmtBytes(est)}</span>` : '');
   }
   if (blockedFile(f, inf)) return `<span class="codec${lossy ? ' lossy' : ''}">${esc(name)}</span><span class="est" title="See the status: this raster will not be written with these settings">not written</span>`;
+  const grows = est && inf.size_bytes && est > inf.size_bytes * 1.02;
   return `<span class="codec${lossy ? ' lossy' : ''}" title="${lossy ? (LERC.has(codec) ? 'Error-bounded lossy LERC codec' : 'Lossy codec') : 'Lossless codec'}">${esc(name)}</span>`
-    + (est ? `<span class="est" title="${esc(tip)}">≈ ${fmtBytes(est)}${estRangeText(dr)}</span>`
+    + (est ? `<span class="est${grows ? ' grows' : ''}" title="${esc(grows ? `Larger than the source (${fmtBytes(inf.size_bytes)}): ` + tip : tip)}">≈ ${fmtBytes(est)}${estRangeText(dr)}${grows ? ' ▲' : ''}</span>`
       : (S.dryBusy || S.engine) && !(dr === null && S.dryRun && !S.dryStale) ? '<span class="est" title="Measuring the output size on real tiles">measuring…</span>' : '');
 }
 
