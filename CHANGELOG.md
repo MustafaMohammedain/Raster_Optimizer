@@ -3,7 +3,7 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.1.0 — 2026-12-19
 
 ### Desktop app
 - **Warns before a file grows:** when the source is stored lossy (JPEG, WebP, JPEG 2000, LERC) and the codec is lossless, the queue shows *May grow*; a measured size estimate above the source size is marked ▲. In the showcase run, JPEG 2000 tiles grew 9× and LERC DEMs doubled when written losslessly.
@@ -61,6 +61,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **Sparse tiles and the resampling method** for a new pixel size: `sparse_tiles` and `pixel_resampling`, in all Optimize and Compress tools and active-layer commands.
 
 ### Documentation & tests
+- **Lossless default stays ZSTD (measured):** on a 4.3 GB drone DSM, ZSTD and DEFLATE gave the same size (4,326 vs 4,337 MB at balanced), and ZSTD read about twice as fast on one core (16.3 vs 33.4 s) and in a viewer-style test (1.7 vs 2.1 s for 400 windows). ArcGIS Pro opened the ZSTD outputs.
+- `tools/estimate_check.py` no longer lists the Colorado DEM and NLCD files, which left the sample catalog.
 - README: two new real-data examples from the showcase run, with figures in the same layout as the others (Christchurch 7.5 cm ortho, 3,750 MB → 229 MB JPEG COG; Christchurch 1 m DSM, 527 MB → 165.5 MB LERC ±1 cm), and a note on sources that are already compressed. The Colorado DEM example is gone (its file is no longer in the fetch list); the land-cover example stays as a measured result.
 - **Clean-Windows checks on GitHub** (`.github/workflows/windows-checks.yml`, `tools/ci_windows_checks.py`), in place of Windows Sandbox: no Python at all (the launcher says what to install), an embeddable Python (Install GDAL stops with a clear message), and a python.org Python (Install from file installs the pinned GDAL wheel offline, then a raster converts). Optional: install QGIS LTR and check the app finds its Python.
 - New `docs/showcase-data.md`: open datasets for screenshots and the README (swisstopo SWISSIMAGE / swissSURFACE3D / swissALTI3D, Beeldmateriaal Nederland, OpenAerialMap) with their licences and credit lines. `docs/roadmap.md`: the all-in-one Windows download is studied and moved to *Next*.

@@ -93,8 +93,8 @@ Whole-raster benchmarks on large open GeoTIFFs: an orthophoto, a land-cover map 
 |---|---|---|---|---|---|
 | **1.10-GP Drone Orthophoto** (`drone_ortho_1cm_gp`) | `30,999 × 35,552` (`1.10 GP`, `3.31 GB` raw BigTIFF, `1.0 cm/px`) | `3.31 GB` raw BigTIFF / `157.1 MB` OAM JPEG COG | `116.8 MB` WebP q75 COG (`166.5 MB` Auto-route JPEG q80) | **−96.5%** vs raw (**−25.6%** vs OAM JPEG) | Valid OGC COG, 7 overviews `[2..128]`, mask preserved, `37.83 dB` WebP / `46.79 dB` JPEG PSNR |
 | **Full-CONUS NLCD 2021 Land Cover** | `161,190 × 104,424` (`16.83 GP`, `16.83 GB` raw, `30 m/px`) | `16.83 GB` raw / `1.636 GB` USGS LZW COG | `1.621 GB` ZSTD COG (`effort=max`, sparse) | **−90.4%** vs raw (**−0.9%** vs USGS LZW, `78.4 s`) | **Bit-exact** (`0` mismatches across all `16.83B` pixels), exact NLCD palette & 11 NEAREST overviews |
-| **Christchurch 7.5 cm urban aerials** (8 × 8 LINZ tiles, `tools/download_showcase_heavy.cmd`) | `25,600 × 38,400` (`983 MP`, RGB + alpha, `7.5 cm/px`) | `3,750 MB` uncompressed GeoTIFF (as LINZ supplies it) | `229 MB` JPEG q80 COG (`2,481 MB` lossless ZSTD) | **−94%** in `44 s` (**−34%** lossless in `57 s`) | Valid COG, alpha → mask, `37.7 dB` PSNR on an 800 × 800 detail |
-| **Christchurch 1 m LiDAR DSM** (2 × 2 LINZ tiles) | `9,600 × 14,400` (`138 MP`, Float32, `1 m/px`) | `527 MB` uncompressed | `165.5 MB` LERC ±1 cm COG (`417 MB` lossless ZSTD) | **−69%** in `6 s` (**−21%** lossless in `5 s`) | LERC: every pixel within 1 cm; ZSTD: lossless |
+| **Christchurch 7.5 cm urban aerials** (8 × 8 LINZ tiles, `tools/download_showcase_heavy.cmd`) | `25,600 × 38,400` (`983 MP`, RGB + alpha, `7.5 cm/px`) | `3,750 MB` uncompressed GeoTIFF (tiles joined; LINZ's own copies are WebP COGs) | `229 MB` JPEG q80 COG (`2,481 MB` lossless ZSTD) | **−94%** in `44 s` (**−34%** lossless in `57 s`) | Valid COG, alpha → mask, `37.7 dB` PSNR on an 800 × 800 detail |
+| **Christchurch 1 m LiDAR DSM** (2 × 2 LINZ tiles) | `9,600 × 14,400` (`138 MP`, Float32, `1 m/px`) | `527 MB` uncompressed (tiles joined; LINZ's own copies are LERC COGs) | `165.5 MB` LERC ±1 cm COG (`417 MB` lossless ZSTD) | **−69%** in `6 s` (**−21%** lossless in `5 s`) | LERC: every pixel within 1 cm; ZSTD: lossless |
 
 ### 1. Whole 1.10-Gigapixel 1 cm Drone Orthophoto (`3.31 GB` Raw BigTIFF → `116.8 MB` WebP COG)
 
@@ -120,9 +120,10 @@ python -m rasteropt --cli cog nlcd_2021_conus_30m_palette.tif -c ZSTD --effort m
 
 ### 3. Christchurch 7.5 cm Urban Aerials (`3,750 MB` Uncompressed → `229 MB` JPEG COG)
 
-New Zealand's LINZ supplies its 7.5 cm city photography as uncompressed GeoTIFF. An 8 × 8 block of
-the 2023 Christchurch tiles (Hagley Park to Cathedral Square), joined back into one uncompressed
-`25,600 × 38,400` RGB + alpha GeoTIFF of **`3,750 MB`**, became a **`229 MB`** JPEG q80 COG
+LINZ publishes the 2023 Christchurch 7.5 cm photography on AWS as WebP-compressed COG tiles. An 8 × 8
+block of them (Hagley Park to Cathedral Square) was joined into one uncompressed `25,600 × 38,400`
+RGB + alpha GeoTIFF of **`3,750 MB`**: the form a photogrammetry export takes, and the form LINZ's
+download service uses for other 7.5 cm sets. It became a **`229 MB`** JPEG q80 COG
 (**−94%**) in **`44 s`**, with the alpha band kept as a transparency mask and Lanczos overviews.
 Lossless ZSTD gives **`2,481 MB`** (**−34%**) in `57 s` when every pixel must stay exact.
 
@@ -136,7 +137,8 @@ python -m rasteropt --cli cog "Christchurch ortho 7.5cm 2023 8x8 uncompressed.ti
 
 ### 4. Christchurch 1 m LiDAR DSM (`527 MB` Uncompressed → `165.5 MB` LERC ±1 cm COG)
 
-The matching 1 m LiDAR surface model (2 × 2 LINZ tiles, `9,600 × 14,400` Float32) went from
+The matching 1 m LiDAR surface model (2 × 2 LINZ tiles, published as LERC COGs, joined into one
+uncompressed `9,600 × 14,400` Float32 GeoTIFF) went from
 **`527 MB`** uncompressed to **`165.5 MB`** with LERC+DEFLATE at a 1 cm max error (**−69%**, `6 s`), or
 to `417 MB` lossless with ZSTD + predictor 3.
 

@@ -1,7 +1,7 @@
 @echo off
 rem Heavy showcase rasters for Raster Optimizer: real data, rebuilt the way it is delivered.
 rem   1. Christchurch ortho 7.5 cm (2023), 8 x 8 LINZ 1:500 tiles from Hagley Park to Cathedral Square
-rem      -> one uncompressed RGB GeoTIFF, 25600 x 38400 px, about 2.9 GB (LINZ supplies it uncompressed).
+rem      -> one uncompressed RGB GeoTIFF, 25600 x 38400 px, about 2.9 GB (the tiles themselves are WebP COGs).
 rem   2. Christchurch LiDAR DSM 1 m (2020-21), 2 x 2 tiles -> one uncompressed Float32 GeoTIFF, about 0.55 GB.
 rem Downloads about 1.4 GB of tiles first (kept in showcase\Christchurch\tiles, ask at the end to delete).
 rem Needs the GDAL tools of OSGeo4W / QGIS (C:\OSGeo4W). Data: Sourced from LINZ, CC BY 4.0
