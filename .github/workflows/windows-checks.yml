@@ -46,18 +46,16 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: "A: with no Python at all, the launcher says what to install"
-        shell: pwsh
+        shell: cmd
         run: |
-          # hide every Python: the py launcher, and the runner's Pythons on PATH
-          foreach ($f in 'C:\Windows\py.exe', 'C:\Windows\pyw.exe') { if (Test-Path $f) { Rename-Item $f ($f + '.off') } }
-          $env:Path = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem'
-          $out = cmd /c 'echo.| "Raster Optimizer.cmd"' 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Output $out
-          if ($out -notmatch 'No Python was found' -or $code -ne 1) {
-            Write-Error "The launcher did not report the missing Python (exit code $code)"; exit 1
-          }
-          Write-Output "PASS  launcher reports no Python and names QGIS / python.org"
+          rem Only System32 on PATH: no runner Python, no py / pyw launcher (it lives in C:\Windows)
+          set "PATH=C:\Windows\System32;C:\Windows\System32\Wbem"
+          call "Raster Optimizer.cmd" < NUL > launcher.txt 2>&1
+          set RC=%ERRORLEVEL%
+          type launcher.txt
+          findstr /c:"No Python was found" launcher.txt > NUL || (echo FAIL: the launcher did not say that no Python was found & exit /b 1)
+          if not "%RC%"=="1" (echo FAIL: exit code %RC%, expected 1 & exit /b 1)
+          echo PASS  launcher reports no Python and names QGIS / python.org
 
       - uses: actions/setup-python@v5
         with:

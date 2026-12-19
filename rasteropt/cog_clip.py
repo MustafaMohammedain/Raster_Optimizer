@@ -473,11 +473,9 @@ class ClipMixin:
         """Copy the clip polygons into the raster's horizontal CRS, in memory. Returns the
         /vsimem/ path of a GeoPackage with one layer named "clip", or None."""
         srs = r_srs.Clone()
-        try:
-            if srs.IsCompound():
-                srs.StripVertical()
-        except Exception:
-            pass
+        strip = getattr(srs, 'StripVertical', None)      # GDAL 3.6+; older GDAL keeps the compound CRS
+        if strip is not None and srs.IsCompound():
+            strip()
         dst = '/vsimem/rasteropt_clip_{}.gpkg'.format(uuid.uuid4().hex)
         opts = dict(format='GPKG', layers=[layer], layerName='clip', dstSRS=srs.ExportToWkt(), reproject=True)
         if where:
