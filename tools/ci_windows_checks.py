@@ -27,7 +27,7 @@ from rasteropt import app, engine  # noqa: E402
 
 def say(ok, what):
     print("{}  {}".format("PASS" if ok else "FAIL", what))
-    return ok
+    return bool(ok)
 
 
 def deps_for(python):
