@@ -66,7 +66,7 @@ const SLIDES = [
     chips: ['Byte RGB → JPEG/WebP', '4th-band NIR guard', 'DEM → ZSTD P3'],
     actionHref: '#guide',
     actionText: 'See routing rules ↓',
-    modes: [['drone', 'Drone RGB'], ['rgbnir', 'RGB + NIR'], ['dem', 'LiDAR DEM'], ['nlcd', 'Land Cover']]
+    modes: [['drone', 'Drone RGB'], ['rgbnir', 'RGB + NIR'], ['dem', 'DEM'], ['nlcd', 'Land Cover']]
   },
   {
     id: 'compress',
@@ -77,7 +77,7 @@ const SLIDES = [
     chips: ['Grid-sampled ±4%', 'LERC MAX_Z_ERROR', 'Size guard (--keep-smaller)'],
     actionHref: '#app-tour',
     actionText: 'Open Codec Advisor tour ↓',
-    modes: [['dem', '1 m LiDAR DEM'], ['drone', '1 cm Drone Ortho']]
+    modes: [['dem', '1 m DEM'], ['drone', '1 cm Drone Ortho']]
   },
   {
     id: 'safety',
@@ -469,18 +469,18 @@ const BENCHMARKS = {
     cli: 'python -m rasteropt --cli cog nlcd_2021_conus_30m_palette.tif -c ZSTD --effort max --sparse'
   },
   dem: {
-    title: 'USGS 1 m Colorado LiDAR DEM',
-    dims: '10,012 × 10,012 · Float32 · EPSG:26913',
-    badge: '−49.9% / −82.0%',
-    img: 'images/example-1m-lidar-dem.png',
-    alt: 'Whole 10 km x 10 km USGS 1 m Colorado LiDAR DEM halved from 399.5 MB LZW to 200.3 MB bit-exact ZSTD COG',
-    summary: 'Upgraded a 399.5 MB legacy LZW GeoTIFF to a 200.3 MB bit-exact OGC COG in 1.44 s using Auto-route (ZSTD + predictor 3, 0.000 m max diff across 99.46M cells). Optional LERC_ZSTD (±0.01 m) reaches ~71.9 MB.',
-    before: '399.5 MB LZW',
-    after: '200.3 / ~71.9 MB',
-    codec: 'ZSTD P3 / LERC ±0.01 m',
-    check: '0.000 m bit-exact',
-    pct: 18,
-    cli: 'python -m rasteropt --cli cog usgs_3dep_1m_colorado_noncog_dem_f32.tif --auto-route'
+    title: 'Christchurch DEM',
+    dims: '9,600 × 14,400 · Float32 · 1 m/px',
+    badge: '69% smaller',
+    img: 'images/city-1.webp',
+    alt: 'Color hillshade of a detail from the optimized Christchurch surface model',
+    summary: 'Four LINZ tiles joined into one uncompressed GeoTIFF. The color hillshade shows a detail of the LERC output. Lossless ZSTD produced 417 MiB.',
+    before: '527.4 MiB',
+    after: '165.5 MiB',
+    codec: 'LERC + DEFLATE',
+    check: '±1 cm limit',
+    pct: 31.4,
+    cli: 'python -m rasteropt --cli cog "Christchurch DSM 1m 2020-21 2x2 uncompressed.tif" -c LERC_DEFLATE --max-z-error 0.01'
   }
 };
 

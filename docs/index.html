@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Raster Optimizer v1.1.0 | Cloud Optimized GeoTIFF &amp; Raster Compression</title>
-<meta name="description" content="Convert orthomosaics, LiDAR DEMs, and thematic maps into streaming Cloud Optimized GeoTIFFs (COGs) and compact GeoTIFFs across Desktop, CLI, QGIS, and RustGIS.">
+<meta name="description" content="Convert orthomosaics, DEMs, and thematic maps into streaming Cloud Optimized GeoTIFFs (COGs) and compact GeoTIFFs across Desktop, CLI, QGIS, and RustGIS.">
 <link rel="icon" href="assets/img/logo.svg" type="image/svg+xml">
 <script>
 try {
@@ -26,7 +26,7 @@ try {
     </a>
     <nav aria-label="Main">
       <a href="#start" class="exLink">Showcase</a>
-      <a href="#benchmarks">Benchmarks</a>
+      <a href="compare.html">Visual Examples</a>
       <a href="#app-tour">App tour</a>
       <a href="#get-started">Get started</a>
       <a href="#guide">Guide</a>
@@ -48,8 +48,8 @@ try {
   <div class="hero-top">
     <div class="hero-title-group">
       <div class="eyebrow">Desktop app &nbsp;/&nbsp; QGIS plugin &nbsp;/&nbsp; RustGIS &nbsp;/&nbsp; CLI</div>
-      <h1>Make heavy rasters fast, compact, and cloud-ready<em>.</em></h1>
-      <p class="hero-sub">Convert orthomosaics, LiDAR DEMs, and thematic maps into streaming Cloud Optimized GeoTIFFs (COGs) and compact GeoTIFFs—saving up to <strong>96.5%</strong> storage while keeping source files strictly read-only.</p>
+      <h1>Make rasters fast, compact and efficient for web streaming and the desktop:</h1>
+      <p class="hero-sub">create Cloud Optimized GeoTIFFs (COGs) and compress a variety of raster formats, saving up to <strong>90% of storage.</strong></p>
     </div>
     <div class="hero-cta">
       <figure class="hero-mark">
@@ -117,13 +117,13 @@ try {
   <div class="wrap">
     <div class="row topline">
       <div>
-        <div class="eyebrow">Verified gigabyte-scale benchmarks</div>
-        <h2>Tested on whole production rasters</h2>
+        <a href="compare.html" class="eyebrow">Compare before and after ↗</a>
+        <h2>Full raster results</h2>
       </div>
       <div class="tabs" id="benchTabs" role="group" aria-label="Benchmark dataset">
         <button type="button" data-bench="drone" aria-pressed="true">1.10-GP Drone Ortho</button>
         <button type="button" data-bench="nlcd" aria-pressed="false">16.83-GP CONUS NLCD</button>
-        <button type="button" data-bench="dem" aria-pressed="false">USGS 1 m LiDAR DEM</button>
+        <button type="button" data-bench="dem" aria-pressed="false">Christchurch DEM</button>
       </div>
     </div>
 
@@ -347,7 +347,7 @@ try {
 <footer class="wrap foot">
   <span>© 2026 Mustafa Mohammedain &nbsp;·&nbsp; Raster Optimizer v1.1.0 &nbsp;·&nbsp; <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL-3.0-or-later ↗</a></span>
   <span><a href="https://github.com/MustafaMohammedain/Raster_Optimizer/issues" target="_blank" rel="noopener">Report an issue ↗</a><a href="#top">Back to top ↑</a></span>
-  <div class="attr">Open data attribution: 1 cm Kråkerøy Kirke ortho © Johannes Andersen via OpenAerialMap (CC-BY 4.0); CONUS NLCD 2021 courtesy of USGS / MRLC; Colorado 1 m LiDAR DEM courtesy of USGS 3DEP.</div>
+  <div class="attr">Open data attribution: 1 cm Kråkerøy Kirke ortho © Johannes Andersen via OpenAerialMap (CC-BY 4.0); CONUS NLCD 2021 courtesy of USGS / MRLC; Christchurch DEM sourced from LINZ (CC BY 4.0).</div>
 </footer>
 
 <script src="assets/js/main.js"></script>

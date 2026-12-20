@@ -46,3 +46,10 @@ redistributed in the repository):
   Aerial Photos (2023), sourced from **LINZ** ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 - `docs/images/example-christchurch-1m-dsm.png` — derived from the Christchurch LiDAR 1 m DSM
   (2020–2021), sourced from **LINZ** ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+## Visual comparisons
+
+- Christchurch 0.075 m Urban Aerial Photos (2023), sourced from LINZ. The orthomosaic comparison uses matching crops of the joined source and JPEG COG.
+- Christchurch LiDAR 1 m DSM (2020–2021), sourced from LINZ. The elevation comparison uses matching color ramps and multidirectional hillshading on source and LERC crops.
+- Both datasets are used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- QGIS icon from the QGIS project (GIS installation, svg/logos/qgis-icon.svg), adapted for browser display. Windows and QGIS marks identify supported platforms.

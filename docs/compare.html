@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visual examples · Raster Optimizer</title>
+<style>
+@font-face{font-family:Outfit;src:url(assets/fonts/outfit.woff)}
+*{box-sizing:border-box}
+body{margin:0;background:#fafbfc;color:#15212b;font:17px/1.45 Outfit,system-ui,sans-serif}
+main{max-width:1130px;padding:22px;margin:auto}
+header,nav,.row,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer,.row{justify-content:space-between}
+a{color:inherit;text-underline-offset:4px}header a:first-child{display:flex;gap:12px;align-items:center;text-decoration:none;font-size:21px;font-weight:650}
+h1{font-size:clamp(30px,4vw,46px);letter-spacing:-.04em;margin:0}
+.row{margin:28px 0 14px}
+button{font:inherit;background:white;color:#263649;border:1px solid #ccd4dc;border-radius:10px;cursor:pointer;padding:9px 18px}
+button[aria-pressed=true]{background:#15212b;border-color:#15212b;color:white}
+#scene{position:relative;aspect-ratio:1.95/1;overflow:hidden;border-radius:16px;background:#dee4ea;--cut:50%;isolation:isolate}
+#scene img{width:100%;height:100%;object-fit:cover;position:absolute;inset:0;user-select:none}
+#before{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#split{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+#scene:focus-within{outline:3px solid #0476be;outline-offset:4px}
+#bar{position:absolute;left:var(--cut);height:100%;width:3px;background:white;transform:translateX(-50%);box-shadow:0 0 10px #0006}
+#bar:after{content:"↔";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:white;font:700 26px/50px system-ui;border-radius:50%;width:50px;text-align:center;box-shadow:0 3px 16px #0003}
+.tag{position:absolute;top:16px;left:16px;color:white;background:#111d2aeb;padding:8px 14px;border-radius:8px}
+.right{left:auto;right:16px;background:#00684fee}
+#stats{background:white;display:grid;grid-template-columns:1fr 2fr;gap:22px;border:1px solid #dde3e7;border-radius:15px;padding:20px 26px;margin-top:15px;align-items:center}
+#gain{font-size:clamp(32px,4vw,48px);color:#007655;letter-spacing:-.045em;line-height:1.1}
+small,footer{font-size:15px;color:#50616c}footer{margin:16px 0}
+#note{margin:5px 0 0;color:#425361}
+@media(max-width:720px){main{padding:14px}#scene{aspect-ratio:1/1}.tag{font-size:13px;padding:6px;top:8px;left:7px}.right{left:auto;right:7px}#stats{grid-template-columns:1fr;padding:14px;gap:10px}button{padding:8px 10px}nav{gap:6px;font-size:15px}header a:first-child{font-size:18px}header{font-size:14px}}
+details{padding:15px;margin:10px 0;background:white;border:1px solid #dce3e8;border-radius:12px}summary{cursor:pointer}details img{width:100%}</style>
+<main>
+<header><a href="index.html"><img width="40" height="40" src="assets/img/logo.svg" alt="">Raster Optimizer</a><a href="https://github.com/MustafaMohammedain/Raster_Optimizer">GitHub ↗</a></header>
+<div class="row"><h1>Visual examples</h1><nav aria-label="Compare raster"><button>Ortho</button><button>DEM</button></nav></div>
+<div id="scene">
+<img id="after" alt="Optimized detail"><img id="before" alt="Original detail">
+<div id="bar"></div><span class="tag" id="left"></span><span class="tag right" id="right"></span>
+<input type="range" id="split" aria-label="Percentage of source visible" value="50" min="0" max="100">
+</div>
+<div id="stats" aria-live="polite"><div><strong id="gain"></strong><br><small id="codec"></small></div><div><b id="title"></b><p id="note"></p></div></div>
+<footer><span>Drag the divider or use the arrow keys. Sizes refer to the full raster.</span><span><span id="credit"></span> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></span></footer>
+<section id="more-benchmarks"><h2>More benchmarks</h2>
+<details id="drone"><summary><b>Drone Ortho</b> · 1 cm · 1.10 gigapixels</summary><p>3.31 GB raw → 116.8 MB WebP COG</p><a href="images/example-1cm-gigapixel-cog.png"><img loading="lazy" src="images/example-1cm-gigapixel-cog.png" alt="Drone Ortho benchmark"></a></details>
+<details id="land"><summary><b>Land Cover</b> · 30 m · 16.83 gigapixels</summary><p>16.83 GB raw → 1.621 GB ZSTD COG</p><a href="images/example-conus-nlcd-cog.png"><img loading="lazy" src="images/example-conus-nlcd-cog.png" alt="Land Cover benchmark"></a></details><small>Drone imagery © Johannes Andersen via OpenAerialMap · CC BY 4.0. Land cover courtesy of USGS / MRLC · Public domain.</small></section>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const cases=[
+ ['ortho','3.66 GB','229 MB','93.9','3.44 GB saved','Christchurch · Ortho · 7.5 cm','Compare the lane markings, tree shadows and paths beside the river.','Sourced from LINZ'],
+ ['city','527.4 MB','165.5 MB','69','361.9 MB saved','Christchurch · DEM · 1 m','Follow the narrow ridges and gullies across the divider.','Sourced from LINZ']
+];
+const buttons=[...document.querySelectorAll('nav button')],slider=el('split');
+function move(){el('scene').style.setProperty('--cut',slider.value+'%')}
+slider.oninput=move;
+function select(i){
+ const [file,l,r,g,c,t,n,credit]=cases[i];
+ buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+ el('before').src='images/'+file+'-0.webp';
+ el('after').src='images/'+file+'-1.webp';
+ for(const [key,value] of Object.entries({left:'Before · '+l,right:'After · '+r,gain:g+'% smaller',codec:c,title:t,note:n,credit}))el(key).textContent=value;
+ slider.value=50;move();
+ el('before').alt=t+' · Original';el('after').alt=t+' · Optimized';
+
+}
+buttons.forEach((b,i)=>b.onclick=()=>select(i));
+function loadExample(){select(Math.max(0,cases.findIndex(c=>c[0]===location.hash.slice(1))))}
+loadExample();
+if(["#drone","#land"].includes(location.hash))document.querySelector(location.hash).open=true;
+</script>
+</html>
