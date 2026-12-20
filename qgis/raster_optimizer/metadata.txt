@@ -6,7 +6,7 @@ description=Make rasters fast, compact and efficient for web streaming and the d
 about=Raster Optimizer makes heavy rasters, such as high-resolution imagery, orthomosaics and DEMs, fast and compact. The Plugins toolbar icon opens a workspace window that floats or docks into the QGIS side pane; the four tools are also in the Processing Toolbox and under Raster > Raster Optimizer. Optimize (COG) writes Cloud Optimized GeoTIFFs: tiled and with overviews, they draw quickly at any zoom and stream from cloud storage. Compress (GeoTIFF) writes smaller GeoTIFFs from a variety of raster formats, lossless (DEFLATE, ZSTD, LZW), LERC / LERC_DEFLATE / LERC_ZSTD (lossless at max error 0, or error-bounded for DEMs and scientific grids), or lossy (JPEG, WebP), with exact codec levels and TIFF predictor. Auto-route picks a codec for each raster (orthophotos, DEMs, palette and 1-bit maps, RGB + NIR). Optimize can also resample to a new pixel size and clip to polygons. Inspect raster reports COG validity and streaming checks; Codec Advisor compares codecs on sample windows.
     Each output is written to a temporary file and compared with its source (size, bands, data type, coordinate system, geotransform, NoData) before it is saved; inputs are never overwritten. It uses the GDAL that ships with QGIS; ZSTD, WebP and LERC are offered when that build has them. The engine is shared with the Raster Optimizer desktop app.
     Developed with the help of AI coding tools. All code was reviewed and tested, and is maintained, by the author.
-version=1.1.0
+version=1.2.0
 author=Mustafa Mohammedain
 email=mustafazadk@gmail.com
 homepage=https://github.com/MustafaMohammedain/raster_optimizer/tree/main/qgis
@@ -18,7 +18,8 @@ tags=cog,cloud optimized geotiff,geotiff,compression,overviews,raster,gdal,ortho
 icon=icon.png
 experimental=False
 deprecated=False
-changelog=1.1.0 (2026-12-19) Faster clipping: the raster is cropped first and the outside of the polygons set to NoData window by window, with a compressed temporary file (a 4.3 GB DSM clip went from about 5.5 minutes to under 2); a clip layer in another coordinate system no longer forces the slow path. The log shows how long each step took. Codecs that cannot write a raster (JPEG or WebP on Float32) are refused before any work starts. RGB pyramids use Lanczos (sharper).
+changelog=1.2.0 (2026-12-20) Large RGBA orthomosaics get JPEG in AUTO mode: above 32 megapixels the check that band 4 is plain on/off transparency used to be skipped, so a drone orthomosaic with an alpha band was written lossless (ZSTD); it now reads a spread-out sample of tiles. The warning for an alpha band that holds data says what was checked.
+    1.1.0 (2026-12-19) Faster clipping: the raster is cropped first and the outside of the polygons set to NoData window by window, with a compressed temporary file (a 4.3 GB DSM clip went from about 5.5 minutes to under 2); a clip layer in another coordinate system no longer forces the slow path. The log shows how long each step took. Codecs that cannot write a raster (JPEG or WebP on Float32) are refused before any work starts. RGB pyramids use Lanczos (sharper).
     1.0.6 (2026-12-08) Sync version across Desktop app, QGIS plugin, and RustGIS plugin (Desktop Web UI & RustGIS now expose LERC / LERC_DEFLATE / LERC_ZSTD + max_z_error, documentation updated).
     1.0.5 (2026-12-08) Fix Qt6 compatibility: use the scoped enum type for the "LERC max error per pixel" number field in both tools (QGIS 4 / Qt6).
     1.0.4 (2026-12-08) Add LERC / LERC_DEFLATE / LERC_ZSTD compression (lossless at max error 0, or error-bounded; ideal for DEMs and scientific rasters) with a "LERC max error per pixel" control, in both Optimize (COG) and Compress (GeoTIFF). Set the maintainer email.
