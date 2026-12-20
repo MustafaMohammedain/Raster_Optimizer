@@ -17,11 +17,9 @@
   <a href="https://mustafamohammedain.github.io/Raster_Optimizer/">Live showcase</a>
 </p>
 
-## Visual Examples
+[![Christchurch aerial image and color hillshade. The ortho shrank by 93.9% and the DEM by 69%.](docs/images/visual-examples.svg)](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html)
 
-[![Christchurch aerial image and color hillshade. The ortho shrank by 93.9% and the DEM by 69%.](docs/images/visual-examples.jpg)](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html)
-
-**Compare before and after** · [Ortho](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html#ortho) · [DEM](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html#city)
+**Compare before and after** · [Ortho](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html#ortho) · [DEM](https://mustafamohammedain.github.io/Raster_Optimizer/compare.html#city) · [Test details](#test-details)
 
 ## Get started
 
@@ -29,18 +27,24 @@
 |---|---|
 | <img src="docs/images/windows.svg" width="18" alt=""> **Windows** | [Download the installer or portable ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases) for Windows 10 or 11. Preview builds are unsigned. |
 | <img src="docs/images/qgis.svg" width="18" alt=""> **QGIS** | [Download the plugin ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases). In QGIS 3.34+, open **Plugins → Manage and Install Plugins → Install from ZIP**. |
-| <img src="docs/images/layers.svg" width="18" alt=""> **RustGIS** | [Build the .rgplugin file](rustgis/README.md). In RustGIS Desktop, open **Plugins → Plugin Manager → Settings → Install From File**. |
+| <img src="docs/images/rustgis.svg" width="18" alt=""> **RustGIS** | [Build the .rgplugin file](rustgis/README.md). In RustGIS Desktop, open **Plugins → Plugin Manager → Settings → Install From File**. |
 | <img src="docs/images/terminal.svg" width="18" alt=""> **CLI** | From the source folder, run `python -m rasteropt --cli cog --help`. [Command examples](docs/cli.md) |
 
 ## Why Cloud Optimized GeoTIFF
 
-Open a citywide orthomosaic, then zoom in to a single intersection. At the city scale, your GIS can draw a lower-resolution **overview**. As you zoom in, it reads the detailed **tiles** that cover the intersection.
+A Cloud Optimized GeoTIFF (COG) is a regular GeoTIFF whose inside is arranged for reading in parts:
+the image is cut into tiles, reduced-resolution copies (overviews) are stored in the same file, and
+the parts are ordered so that a reader can ask for just the bytes it needs with HTTP range requests.
+In practice:
 
-On the desktop, this reduces how much data the GIS reads as you pan and zoom. On the web, a compatible viewer can request those tiles directly from a server that supports **HTTP range requests**, without downloading the entire file.
+- a web map or a cloud tool reads only the part of the image it shows, straight from cloud storage
+  or a web server, instead of downloading the whole file;
+- desktop GIS draws it quickly at any zoom, because the overviews are inside the file;
+- it is still a GeoTIFF, so any software that reads GeoTIFF opens it. One file serves both uses.
 
-The same GeoTIFF works in both places. Compression controls file size, while tiles and overviews make it efficient to read.
-
-[OGC standard](https://docs.ogc.org/is/21-026/21-026.html) · [GDAL COG driver](https://gdal.org/en/stable/drivers/raster/cog.html)
+COG is an OGC standard (version 1.0, 2023). Read more at [cogeo.org](https://cogeo.org/), in the
+[OGC standard](https://docs.ogc.org/is/21-026/21-026.html) and in GDAL's
+[COG driver documentation](https://gdal.org/en/stable/drivers/raster/cog.html).
 
 ## From source to delivery
 
