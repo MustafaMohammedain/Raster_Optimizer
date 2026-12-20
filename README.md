@@ -23,12 +23,12 @@
 
 ## Get started
 
-| Platform | First step |
-|---|---|
-| <img src="docs/images/windows.svg" width="18" alt=""> **Windows** | [Download the installer or portable ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases) for Windows 10 or 11. Preview builds are unsigned. |
-| <img src="docs/images/qgis.svg" width="18" alt=""> **QGIS** | [Download the plugin ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases). In QGIS 3.34+, open **Plugins → Manage and Install Plugins → Install from ZIP**. |
-| <img src="docs/images/rustgis.svg" width="18" alt=""> **RustGIS** | [Build the .rgplugin file](rustgis/README.md). In RustGIS Desktop, open **Plugins → Plugin Manager → Settings → Install From File**. |
-| <img src="docs/images/terminal.svg" width="18" alt=""> **CLI** | From the source folder, run `python -m rasteropt --cli cog --help`. [Command examples](docs/cli.md) |
+| Platform&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | First step |
+|:---|:---|
+| <img src="docs/images/windows.svg" width="18" alt="" align="absmiddle"> **Windows** | [Download the installer or portable ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases) for Windows 10 or 11. Preview builds are unsigned. |
+| <img src="docs/images/qgis.svg" width="18" alt="" align="absmiddle"> **QGIS** | [Download the plugin ZIP](https://github.com/MustafaMohammedain/Raster_Optimizer/releases). In QGIS 3.34+, open **Plugins → Manage and Install Plugins → Install from ZIP**. |
+| <img src="docs/images/rustgis.svg" width="18" alt="" align="absmiddle"> **RustGIS** | [Build the .rgplugin file](rustgis/README.md). In RustGIS Desktop, open **Plugins → Plugin Manager → Settings → Install From File**. |
+| <img src="docs/images/terminal.svg" width="18" alt="" align="absmiddle"> **CLI** | From the source folder, run `python -m rasteropt --cli cog --help`. [Command examples](docs/cli.md) |
 
 ## Why Cloud Optimized GeoTIFF
 
