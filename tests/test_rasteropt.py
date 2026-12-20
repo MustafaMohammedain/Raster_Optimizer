@@ -138,6 +138,23 @@ class TestPureLogic(unittest.TestCase):
         for url in re.findall(r'url\("/web/([^"]+)"\)', css):
             self.assertIn(url, ro_app.STATIC, url)
 
+    def test_native_window_flag_and_dialogs(self):
+        # --native (prototype) is opt-in, and every kind of pick the app asks for has a native dialog
+        from rasteropt import native_window as nw
+        self.assertTrue(nw.wanted(["--native"]))
+        self.assertFalse(nw.wanted(["--no-browser"]))
+        self.assertIsNone(nw.WINDOW)                      # no window: AppState.pick keeps using Tk
+        kinds = set(re.findall(r'kind (?:==|in) \(?"([a-z_]+)"', (PROJECT_DIR / "rasteropt" / "app.py").read_text(encoding="utf-8")))
+        self.assertTrue({"files", "file", "vector", "wheel", "python"} <= kinds, kinds)
+        for kind in kinds | {"folder", "output_folder"}:
+            dialog, multiple, types = nw.dialog_spec(kind)
+            self.assertIn(dialog, ("open", "folder"), kind)
+            self.assertEqual(multiple, kind == "files", kind)
+            if dialog == "open":
+                self.assertTrue(types and types[-1] == "All files (*.*)", kind)
+                for t in types:
+                    self.assertRegex(t, r"^[^()]+ \([^()]+\)$", kind)   # "Name (*.a;*.b)", as pywebview reads it
+
     def test_animated_logo_ends_on_the_static_logo(self):
         # the hand-drawn animated logo must rest on the same shapes as icon.svg (made by artwork.py),
         # only animate when motion is allowed, and the docs copy must be the same file

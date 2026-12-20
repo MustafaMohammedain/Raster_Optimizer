@@ -41,6 +41,15 @@ try:
 except Exception as exc:
     check("Tk for the file dialogs", False, exc)
 
+try:
+    import webview
+    import clr  # pythonnet: pywebview's bridge to the Windows window and WebView2
+    clr.AddReference("System.Drawing")
+    from System.Drawing import Icon  # noqa: F401  (the window icon uses it)
+    check("native window parts (pywebview, pythonnet)", inside(webview.__file__), getattr(webview, "__version__", ""))
+except Exception as exc:
+    check("native window parts (pywebview, pythonnet)", False, exc)
+
 import rasteropt  # noqa: E402
 check("app from the bundle", inside(rasteropt.__file__), rasteropt.__version__)
 if expected:
