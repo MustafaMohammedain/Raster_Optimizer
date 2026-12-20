@@ -53,3 +53,5 @@ redistributed in the repository):
 - Christchurch LiDAR 1 m DSM (2020–2021), sourced from LINZ. The elevation comparison uses matching color ramps and multidirectional hillshading on source and LERC crops.
 - Both datasets are used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - QGIS icon from the QGIS project (GIS installation, svg/logos/qgis-icon.svg), adapted for browser display. Windows and QGIS marks identify supported platforms.
+- RustGIS logo (`docs/images/rustgis.svg`) from the RustGIS project, [opengeos/rustgis-assets](https://github.com/opengeos/rustgis-assets) ([Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)), unmodified. It identifies a supported platform.
+- The animated preview at the top of the README (`docs/images/visual-examples.svg`) embeds reduced copies of the two comparison crops and the Outfit font (SIL Open Font License 1.1).
