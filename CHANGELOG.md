@@ -3,7 +3,7 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.2.0 — 2026-12-20
 
 - **All-in-one Windows download (preview):** `RasterOptimizer-<version>-win64-preview.zip` needs no
   QGIS, Python or GDAL. Unzip it and run `Raster Optimizer.exe`: it starts an embeddable Python 3.13
@@ -17,7 +17,10 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **Animated logo:** the empty-queue screen in the app, the docs site and the README now show an animated
   logo: the raster is cut into tiles, overview levels are added, and the compressed tiles stream out.
   It stays still when the system asks for reduced motion. The header, favicon and icons stay static.
-- **Docs site:** the version shown is now 1.1.0.
+- **Docs site:** the version shown is now 1.2.0. A new compare page (`compare.html`) has a draggable before/after
+  slider for the Christchurch ortho and DEM, and the DEM benchmark on the main page now uses the Christchurch DSM.
+- **README:** opens with an animated before/after that plays the compare-page slider by itself (clicking it opens
+  the slider), walks through the desktop workflow with screenshots, and uses the official RustGIS logo.
 - **Large RGBA orthomosaics get JPEG under Auto-route.** Above 32 megapixels the app used to skip the
   check that band 4 is plain on/off transparency and treat it as data, so a large drone orthomosaic
   with an alpha band was written lossless (ZSTD). It now reads a spread-out sample of tiles instead.

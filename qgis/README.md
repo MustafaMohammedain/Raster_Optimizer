@@ -1,6 +1,6 @@
 # Raster Optimizer for QGIS
 
-**Version 1.1.0.** The plugin brings the two batch tools of the Raster Optimizer desktop app into
+**Version 1.2.0.** The plugin brings the two batch tools of the Raster Optimizer desktop app into
 QGIS, running the same engine:
 
 | Tool | What it writes |
@@ -70,7 +70,7 @@ the free memory (for its log and planning); without it, it asks the operating sy
 
 1. Build the zip (see below), or take it from a release on GitHub.
 2. In QGIS: **Plugins › Manage and Install Plugins › Install from ZIP**, choose
-   `raster_optimizer-1.1.0.zip`, then **Install Plugin**.
+   `raster_optimizer-1.2.0.zip`, then **Install Plugin**.
 
 ## How it behaves inside QGIS
 
