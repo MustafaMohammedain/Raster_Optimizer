@@ -8,6 +8,7 @@ function openDeps() {
   if (!S.deps || !S.deps.scanned) api('/api/deps/scan', {}).then(pollOnce).catch(e => toast(e.message, 'err'));
 }
 
+let _newerTold = null;      // the newer GDAL already mentioned in this window
 function renderEnginePill() {
   const b = $('#btnEngine'), lbl = $('#engLabel'), ban = $('#engBanner');
   if (!S.engineChecked) { b.className = 'eng busy'; lbl.textContent = 'Detecting GDAL…'; ban.hidden = true; return; }
@@ -22,6 +23,13 @@ function renderEnginePill() {
   b.className = 'eng ok';
   const caps = [S.engine.cog && 'COG', S.engine.zstd && 'ZSTD', (S.engine.webp || S.engine.cog_webp) && 'WebP', (S.engine.lerc || S.engine.cog_lerc) && 'LERC'].filter(Boolean).join(' ');
   lbl.innerHTML = `GDAL ${esc(S.engine.gdal)}<span class="caps">${esc(caps)}</span>`;
+  const newer = S.engine.newer;
+  b.title = `GDAL ${S.engine.gdal}, ${S.engine.chosen === 'manual' ? 'picked by you' : 'picked automatically (the newest that works)'}`
+    + (newer ? `. GDAL ${newer} is also installed: click to switch.` : '');
+  if (newer && _newerTold !== newer) {
+    _newerTold = newer;
+    toast(`GDAL ${newer} is installed on this PC; the app uses ${S.engine.gdal}, as you chose.`, 'info', { label: 'Compare', fn: openDeps });
+  }
 }
 
 function renderDeps() {
@@ -47,7 +55,7 @@ function renderDeps() {
       ].filter(Boolean).join('') : '';
       return `<div class="cand${c.current ? ' cur' : ''}">
         <div class="cinfo">
-          <b><span>${esc(c.kind)}</span>${c.version ? `<span class="badge">Python ${esc(c.version)}</span>` : ''}${c.current ? '<span class="badge acc">Active</span>' : ''}</b>
+          <b><span>${esc(c.kind)}</span>${c.version ? `<span class="badge">Python ${esc(c.version)}</span>` : ''}${c.current ? '<span class="badge acc">Active</span>' : ''}${c.best && d.cands.filter(x => x.ok).length > 1 ? '<span class="badge ok" title="The newest GDAL here that can write every codec the presets use">Recommended</span>' : ''}</b>
           <div class="cpath" title="${esc(c.python)}">${esc(c.python)}</div>
           ${caps ? `<div class="ccaps">${caps}</div>` : ''}
           ${c.error ? `<div class="cerr">${esc(c.error)}</div>` : ''}
