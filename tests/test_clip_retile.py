@@ -55,7 +55,7 @@ v = ogr.GetDriverByName('GPKG').CreateDataSource(AOI)
 lyr = v.CreateLayer('aoi', srs, ogr.wkbPolygon)
 f = ogr.Feature(lyr.GetLayerDefn()); f.SetGeometry(poly); lyr.CreateFeature(f)
 v = None
-# the same raster with a compound CRS (UTM 40N + EGM2008 height), like the SERING DSM
+# the same raster with a compound CRS (UTM 40N + EGM2008 height), as some LiDAR deliveries have
 gdal.Translate(SRC3D, SRC, options=gdal.TranslateOptions(creationOptions=['COMPRESS=LZW', 'BLOCKYSIZE=1']))
 c = osr.SpatialReference(); c.SetFromUserInput('EPSG:32640+3855')
 d = gdal.Open(SRC3D, gdal.GA_Update); d.SetSpatialRef(c); d = None
