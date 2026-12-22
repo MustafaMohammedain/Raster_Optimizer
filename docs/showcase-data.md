@@ -4,7 +4,7 @@ Open datasets that look good in screenshots, the README and the user guide, and 
 republished with attribution. Licences were checked in December 2026; check them again before a
 release, because terms can change.
 
-Client data (for example the SERING DSM used in local tests) is never shown. Publish only numbers
+Client data is never shown. Publish only numbers
 measured on it, not the pixels.
 
 ## Picks
