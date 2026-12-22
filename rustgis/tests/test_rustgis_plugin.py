@@ -1016,3 +1016,25 @@ def test_sparse_tiles_option_is_accepted(tmp_path):
     res = rio_engine.optimize_one_cog(str(src), str(tmp_path / "dem_sparse_COG.tif"), codec="DEFLATE",
                                       blocksize=256, sparse_tiles=True)
     assert res["status"] == "OK", res
+
+
+def test_lossy_lerc_never_moves_nodata(tmp_path):
+    """NoData above the data comes back as 9998.99 from lossy LERC: such a raster is written lossless."""
+    size = 256
+    y, x = np.mgrid[0:size, 0:size]
+    dem = (57 + x * 0.01 + np.random.default_rng(3).normal(0, 0.01, (size, size))).astype(np.float32)
+    hole = np.hypot(x - size / 2, y - size / 2) > size * 0.4
+    for nodata, codec in ((-9999.0, "LERC_DEFLATE"), (9999.0, "ZSTD"), (32767.0, "ZSTD")):
+        values = np.where(hole, np.float32(nodata), dem)
+        src = tmp_path / f"dem_{int(nodata)}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=size, height=size, count=1, dtype="float32", nodata=nodata,
+                           crs=CRS.from_epsg(32640), transform=Affine(0.05, 0, 600000, 0, -0.05, 2600000)) as dst:
+            dst.write(values, 1)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            res = write(str(src), str(tmp_path / f"out_{write.__name__}_{int(nodata)}.tif"), codec="LERC_DEFLATE", max_z_error=0.01)
+            with rasterio.open(res["output"]) as ds:
+                got = ds.read(1)
+            assert np.array_equal(got == nodata, hole), (write.__name__, nodata)
+            assert res["codec"] == codec
+            assert any("NoData" in n for n in res["notes"]) == (codec == "ZSTD")
+    assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]

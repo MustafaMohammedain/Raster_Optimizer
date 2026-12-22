@@ -21,6 +21,7 @@ Provides:
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import shutil
@@ -409,6 +410,47 @@ def _verify_output(
     except Exception as exc:
         errors.append(f"written file could not be verified: {exc}")
     return errors, warnings
+
+
+class _NoDataMoved(Exception):
+    """Lossy LERC moved NoData pixels off the NoData value."""
+
+
+def _check_lerc_nodata(src_path: str, out_path: str) -> None:
+    """Raise ``_NoDataMoved`` when lossy LERC changed which pixels hold the NoData value.
+
+    LERC rounds NoData pixels like any other. A value above the data (9999, 32767) or inside its
+    range (0 on a coastal DEM) can come back as 9998.99: no longer NoData, but an elevation. Same
+    check as rasteropt.verify.nodata_changed."""
+    with rasterio.open(src_path) as src, rasterio.open(out_path) as out:
+        for i in range(1, min(src.count, out.count) + 1):
+            nodata = src.nodatavals[i - 1]
+            if nodata is None or nodata != nodata:         # NaN is kept as a mask
+                continue
+            value = np.dtype(src.dtypes[i - 1]).type(nodata)
+            rows = max(1, min(1024, 16_000_000 // max(1, src.width)))
+            for y in range(0, src.height, rows):
+                w = Window(0, y, src.width, min(rows, src.height - y))
+                if not np.array_equal(src.read(i, window=w) == value, out.read(i, window=w) == value):
+                    raise _NoDataMoved(f"NoData pixels of band {i} no longer hold {nodata:g}")
+
+
+def _lossless_when_nodata_moves(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Write the raster again, lossless, when lossy LERC would turn NoData into elevations."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, **options: Any) -> dict[str, Any]:
+        try:
+            return write(src_path, out_path, **options)
+        except _NoDataMoved as exc:
+            result = write(src_path, out_path, **{**options, "codec": "ZSTD"})
+            result["notes"] = [
+                f"WARNING: {exc}. The max error moves this NoData value, because it lies above or inside the "
+                "data range, so this raster was written lossless (ZSTD) instead. A NoData value below the "
+                "data, such as -9999, keeps LERC.",
+                *result.get("notes", []),
+            ]
+            return result
+    return run
 
 
 def _remove_tmp_sidecars(tmp_path: str) -> None:
@@ -885,6 +927,7 @@ def _stage_preprocessed_source(
 
 # --------------------------------------------------------------------------- Optimize (COG)
 
+@_lossless_when_nodata_moves
 def optimize_one_cog(
     src_path: str,
     out_path: str,
@@ -1077,6 +1120,8 @@ def optimize_one_cog(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        if comp in LERC_NAMES and mze > 0:
+            _check_lerc_nodata(work_src, tmp_path)
 
         _replace_output(tmp_path, out_path)
     except Exception:
@@ -1106,6 +1151,7 @@ def optimize_one_cog(
 
 # --------------------------------------------------------------------------- Compress (GeoTIFF)
 
+@_lossless_when_nodata_moves
 def compress_one_geotiff(
     src_path: str,
     out_path: str,
@@ -1348,6 +1394,8 @@ def compress_one_geotiff(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        if comp in LERC_NAMES and mze > 0:
+            _check_lerc_nodata(src_path, tmp_path)
 
         _replace_output(tmp_path, out_path)
     except Exception:

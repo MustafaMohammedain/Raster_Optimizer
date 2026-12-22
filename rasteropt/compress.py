@@ -85,6 +85,25 @@ def resolve_predictor(predictor_mode, dtype_name, has_color_table=False, nbits=N
     return "2", None
 
 
+STRIP_ROWS = 64
+STRIP_MAX_BYTES = 4 * 1024 * 1024
+
+
+def strip_rows(width, band_count, dtype_name):
+    """Rows per strip for an untiled GeoTIFF, or None to keep GDAL's default.
+
+    GDAL's default strip holds about 8 KB, often a single row: too little for LERC, which works on
+    8 x 8 pixel blocks, and for DEFLATE / ZSTD, which start over in every strip. Measured (default ->
+    64 rows): a 3612 px wide Float32 DEM with LERC_DEFLATE within 1 cm 24.1 -> 18.8 MB, a palette map
+    with DEFLATE 0.14 -> 0.08 MB, NAIP with ZSTD 7.7 -> 7.5 MB. Strips stay under 4 MB of raw
+    pixels, so a very wide raster gets fewer rows."""
+    if not width:
+        return None
+    row = int(width) * max(1, int(band_count)) * DTYPE_BYTES.get(dtype_name, 4)
+    rows = min(STRIP_ROWS, STRIP_MAX_BYTES // max(1, row)) // 8 * 8
+    return rows if rows >= 8 else None
+
+
 def build_creation_options(
     compression="DEFLATE",
     zlevel=6,
@@ -102,6 +121,7 @@ def build_creation_options(
     has_alpha=False,
     nbits=None,
     max_z_error=0.0,
+    width=None,
 ):
     """Build GDAL GTiff creationOptions + translate kwargs + diagnostic notes.
 
@@ -207,6 +227,9 @@ def build_creation_options(
         opts.append("BLOCKYSIZE={}".format(bs))
     else:
         opts.append("TILED=NO")
+        rows = strip_rows(width, band_count, dtype_name) if comp != "JPEG" else None
+        if rows:
+            opts.append("BLOCKYSIZE={}".format(rows))
 
     bt = str(bigtiff or "IF_SAFER").upper()
     if bt not in BIGTIFF_MODES:
@@ -465,8 +488,14 @@ class RasterCompressor:
             if compression in LERC_COMPRESSIONS
             else "lossless"
         )
-        feedback.push_info("  Compression  : {}  ({})".format(compression, lvl_desc))
-        if compression not in LOSSY_COMPRESSIONS and compression not in LERC_COMPRESSIONS:
+        if auto_route:
+            qm = str(cfg.get("quality_mode") or "").lower()
+            feedback.push_info("  Compression  : Auto-route (a codec for each raster{})".format(
+                {"lossless": ", all lossless",
+                 "lossy": "; floats: LERC within {:g}".format(max_z_error)}.get(qm, "")))
+        else:
+            feedback.push_info("  Compression  : {}  ({})".format(compression, lvl_desc))
+        if not auto_route and compression not in LOSSY_COMPRESSIONS and compression not in LERC_COMPRESSIONS:
             feedback.push_info("  Predictor    : {}".format(predictor.upper()))
         feedback.push_info(
             "  Layout       : {}".format("TILED ({}x{})".format(blocksize, blocksize) if tiled else "STRIPPED")
@@ -585,7 +614,14 @@ class RasterCompressor:
             try:
                 if idx in same_errors:
                     raise CompressError(same_errors[idx])
-                meta = self._compress_one(src_path, out_path, fb, params)
+                try:
+                    meta = self._compress_one(src_path, out_path, fb, params)
+                except verify.NoDataChanged as exc:
+                    # never deliver NoData that became elevations: write this file lossless
+                    fb.push_info("  WARNING: {}. The max error moves this NoData value, because it lies above "
+                                 "or inside the data range. Writing this raster lossless instead (a NoData value below the data, "
+                                 "such as -9999, keeps LERC).".format(exc))
+                    meta = self._compress_one(src_path, out_path, fb, dict(params, no_lossy_lerc=True))
                 if meta.get("kept_original"):
                     status = "SKIPPED_LARGER"
             except Exception as exc:
@@ -796,6 +832,9 @@ class RasterCompressor:
                     )
                 )
 
+            if p.get("no_lossy_lerc") and eff_comp in LERC_COMPRESSIONS:
+                eff_comp, eff_pred = ("ZSTD" if p.get("zstd_ok") else "DEFLATE"), "auto"
+
             swap = lossless_lerc_swap(eff_comp, p.get("max_z_error", 0.0), dtype_name, zstd_ok=p.get("zstd_ok"),
                                       keep_lerc=p.get("keep_lossless_lerc", False))
             if swap:
@@ -822,6 +861,7 @@ class RasterCompressor:
                 has_color_table=has_ct,
                 has_alpha=alpha_last,
                 nbits=nbits,
+                width=width,
             )
             fb.push_info("  Opts : {}".format(" ".join(creation_opts)))
             for note in notes:
@@ -889,6 +929,13 @@ class RasterCompressor:
                 fb.push_info("  Check: {}".format(wmsg))
             if errors:
                 raise CompressError("Output check failed - " + "; ".join(errors))
+            if verify.needs_nodata_check(src_ds, eff_comp, p.get("max_z_error", 0.0)):
+                fb.set_stage("Checking NoData pixels")
+                moved = verify.nodata_changed(src_ds, tmp_path, fb.is_canceled)
+                if fb.is_canceled():
+                    raise CompressError("Cancelled")
+                if moved:
+                    raise verify.NoDataChanged(moved)
 
             # Optional size guard
             src_bytes = file_size_bytes(src_path)

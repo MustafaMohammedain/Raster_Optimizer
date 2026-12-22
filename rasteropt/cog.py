@@ -222,7 +222,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             'same folder as each input' if same_folder else output_folder))
         feedback.pushInfo('  Suffix       : {}'.format(output_suffix))
         feedback.pushInfo('  If exists    : {}'.format(if_exists))
-        comp_detail = (
+        comp_detail = '' if auto_route else (
             '  (quality {})'.format(jpeg_quality) if compress in LOSSY else
             '  (MAX_Z_ERROR={:g}{}{})'.format(
                 max_z_error,
@@ -231,7 +231,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             if compress in LERC_NAMES else
             '  (effort {}, level {})'.format(effort, level) if level else ''
         )
-        feedback.pushInfo('  Compression  : {}{}'.format(compress, comp_detail))
+        feedback.pushInfo('  Compression  : {}{}'.format(
+            'Auto-route (a codec for each raster{})'.format(
+                {'lossless': ', all lossless', 'lossy': '; floats: LERC within {:g}'.format(max_z_error)}.get(
+                    quality_mode, '')) if auto_route else compress, comp_detail))
         feedback.pushInfo('  Tile size    : {}'.format(blocksize))
         feedback.pushInfo('  BigTIFF      : {}'.format(bigtiff))
         feedback.pushInfo('  Overviews    : {}'.format(
@@ -242,7 +245,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             if (compress in LOSSY or self._cog_option_supported('OVERVIEW_COMPRESS')) else
             'legacy GDAL: source .ovr + FORCE_USE_EXISTING (fallback IGNORE_EXISTING)'))
         feedback.pushInfo('  Resampling   : {}'.format(
-            'AUTO (NEAREST for palette rasters, otherwise AVERAGE)'
+            'AUTO (NEAREST for palette / 1-bit, LANCZOS for 8-bit RGB, otherwise AVERAGE)'
             if resampling == 'AUTO' else resampling))
         feedback.pushInfo('  Sparse tiles : {}'.format('Yes' if sparse_tiles else 'No'))
         if mask_black:
@@ -315,7 +318,16 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             self._tl.clip_tmp = None
             try:
                 file_args = args[:7] + (os.path.dirname(os.path.abspath(out_path)),) + args[8:]
-                info = self._process_one(input_path, out_path, stem, fb, *file_args) or {}
+                self._tl.no_lossy_lerc = False
+                try:
+                    info = self._process_one(input_path, out_path, stem, fb, *file_args) or {}
+                except verify.NoDataChanged as exc:
+                    # never deliver NoData that became elevations: write this file lossless
+                    fb.pushInfo('  WARNING: {}. The max error moves this NoData value, because it lies above '
+                                'or inside the data range. Writing this raster lossless instead (a NoData value below the data, '
+                                'such as -9999, keeps LERC).'.format(exc))
+                    self._tl.no_lossy_lerc = True
+                    info = self._process_one(input_path, out_path, stem, fb, *file_args) or {}
             except Exception as exc:
                 # Batch resilience: record the failure and continue.
                 status = str(exc) or exc.__class__.__name__
@@ -529,6 +541,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                                      data_type == self.BYTE_TYPE and not pal) else
                 ', band 4 is marked alpha but holds data-like values -> lossless' if (
                     n_bands == 4 and alpha_suspect and compress != 'JPEG') else ''))
+        if getattr(getattr(self, '_tl', None), 'no_lossy_lerc', False) and compress in LERC_NAMES:
+            compress = 'ZSTD' if getattr(self, '_zstd_ok', False) else 'DEFLATE'
+            level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
         swap = lossless_lerc_swap(compress, getattr(self, '_max_z_error', 0.0), dtype_nm,
                                   zstd_ok=getattr(self, '_zstd_ok', False),
                                   keep_lerc=getattr(self, '_keep_lossless_lerc', False))
@@ -961,6 +976,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             '.{}.ro_tmp_{}_{}.tif'.format(stem, os.getpid(), threading.get_ident()))
         expected = verify.snapshot(src_ds)
         alpha_to_mask = compress == 'JPEG' and alpha_last
+        # kept open for the NoData check after the write; None when the check is not needed
+        nodata_src = src_ds if verify.needs_nodata_check(
+            src_ds, compress, getattr(self, '_max_z_error', 0.0)) else None
         cog_drv = gdal.GetDriverByName('COG')
         try:
             result = cog_drv.CreateCopy(
@@ -969,7 +987,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 callback=self._write_progress(tmp_out, feedback))
         except Exception:
             # don't leave the temporary source .ovr / output behind on failure/cancel
-            src_ds = None
+            src_ds = nodata_src = None
             self._remove_all(cleanup, feedback)
             self._remove_tmp_output(tmp_out)
             if feedback.isCanceled():
@@ -1068,13 +1086,22 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 feedback.pushInfo('  Check    : {}'.format(wmsg))
             if errors:
                 raise COGError('Output check failed - ' + '; '.join(errors))
-            feedback.pushInfo('  Check    : size, bands, data type, georeferencing and NoData match{}'.format(
+            if nodata_src is not None:
+                self._stage(feedback, 'Checking NoData pixels')
+                moved = verify.nodata_changed(nodata_src, tmp_out, feedback.isCanceled)
+                nodata_src = None
+                if feedback.isCanceled():
+                    raise COGError('Cancelled by user during the output check.')
+                if moved:
+                    raise verify.NoDataChanged(moved)
+            feedback.pushInfo('  Check    : size, bands, data type, georeferencing and NoData value match{}'.format(
                 ' (alpha -> mask)' if alpha_to_mask else ''))
             timings['check'] = time.time() - t_check
             self._step_done(feedback, 'Check', timings['check'])
 
             replace_output(tmp_out, output_path)
         except Exception:
+            nodata_src = None           # Windows: an open file cannot be deleted
             self._remove_tmp_output(tmp_out)
             self._remove_all(cleanup, feedback)
             raise

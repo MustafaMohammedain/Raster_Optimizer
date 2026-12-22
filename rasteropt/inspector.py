@@ -420,6 +420,10 @@ def _inspect_raster(path):
         suspect, detail = verify.alpha_check(ds) if info['alpha_last'] else (False, '')
         info['alpha_suspect'] = bool(suspect)
         info['alpha_check'] = detail
+        # an unmarked 4th band that could serve as transparency (the "4th band" choice in the app);
+        # a data band such as NIR stops at its first tile
+        if nb == 4 and rb1.DataType == gdal.GDT_Byte and not info['alpha_last']:
+            info['band4_binary'] = not verify.alpha_check(ds, marked=False)[0]
         nbits_md = (rb1.GetMetadata('IMAGE_STRUCTURE') or {}).get('NBITS')
         info['nbits'] = int(nbits_md) if (nbits_md and str(nbits_md).isdigit()) else None
         info['nodata'] = bands[0]['nodata']

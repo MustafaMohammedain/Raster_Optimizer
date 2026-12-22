@@ -97,7 +97,11 @@ def _transformed(ds, cfg, notes):
         if ps > 0:
             from .cog_base import WARP_RESAMPLING_GDAL
             m = str(cfg.get('pixel_resampling') or 'AUTO').upper()
-            alg = WARP_RESAMPLING_GDAL.get(m, 'bilinear')
+            alg = WARP_RESAMPLING_GDAL.get(m)
+            if alg is None:                     # AUTO: the writer's rule (cog._process_one)
+                gt = src.GetGeoTransform()
+                finest = min(math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5]))
+                alg = 'near' if _describe(src)['has_ct'] else 'bilinear' if ps < finest else 'average'
             src = gdal.Warp('', src, format='VRT', xRes=ps, yRes=ps, resampleAlg=alg)
     if cfg.get('clip_enabled') and (cfg.get('clip_path') or '').strip():
         kw = dict(format='VRT', cutlineDSName=cfg['clip_path'].strip(),
@@ -239,10 +243,12 @@ def _estimate_raster(path, cfg):
     if ds0 is None or ds0.RasterCount <= 0:
         raise EstimateError('Cannot open raster')
     notes = []
-    ds = _transformed(ds0, cfg, notes)
+    from . import verify
+    # the user's 4th-band choice comes first, as in the writer
+    ds4, _note, _retagged = verify.apply_fourth_band(ds0, cfg.get('fourth_band'))
+    ds = _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
-    from . import verify
     from .common import AUTO_LOSSY_MAX_Z_ERROR, LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, route_codec
 
     drv = gdal.GetDriverByName('GTiff')

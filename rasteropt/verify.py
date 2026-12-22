@@ -50,7 +50,7 @@ def _sample_blocks(nx, ny, cap):
     return sorted(picks, key=lambda p: (p[1], p[0]))[:cap]
 
 
-def alpha_check(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
+def alpha_check(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS, marked=True):
     """Is the last band, marked as alpha, data rather than strictly binary
     0/255 transparency (typical of RGB+NIR saved with GDAL defaults)?
 
@@ -58,12 +58,15 @@ def alpha_check(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
     log. Up to ``max_pixels`` every block is read; above that, a spread-out
     sample of whole blocks (corners, centre and an even grid) of about
     ``max_pixels`` pixels. Any value other than 0 or 255 means data. A read
-    error fails safe to data so intermediate values are never lost."""
+    error fails safe to data so intermediate values are never lost.
+
+    ``marked=False`` checks the last band even when it is not marked as alpha (for
+    the "4th band: transparency" choice)."""
     nb = ds.RasterCount
     if nb < 2:
         return False, ""
     b = ds.GetRasterBand(nb)
-    if b.GetColorInterpretation() != gdal.GCI_AlphaBand:
+    if marked and b.GetColorInterpretation() != gdal.GCI_AlphaBand:
         return False, ""
     if b.DataType != gdal.GDT_Byte:
         return True, "band {} is not 8-bit".format(nb)
@@ -146,6 +149,68 @@ def apply_fourth_band(ds, mode):
     if alpha_looks_like_data(vrt):
         note += ' It holds values other than 0 and 255, so the raster stays lossless.'
     return vrt, note, True
+
+
+class NoDataChanged(Exception):
+    """Lossy LERC moved NoData pixels off the NoData value (see ``nodata_changed``)."""
+
+
+def needs_nodata_check(ds, codec, max_z_error):
+    """True when lossy LERC could move NoData pixels of ``ds`` off the NoData value.
+
+    LERC rounds every pixel to within the max error, NoData pixels included. A NoData value
+    below all the data is stored exactly, and NaN is kept as a mask, but a value above the data
+    (9999, 32767) or inside its range (0 on a coastal DEM, -9999 on deep bathymetry) can come
+    back as 9998.99: no longer NoData, but an elevation."""
+    if not str(codec).upper().startswith('LERC') or not (float(max_z_error or 0) > 0):
+        return False
+    values = [ds.GetRasterBand(i).GetNoDataValue() for i in range(1, ds.RasterCount + 1)]
+    return any(v is not None and not (isinstance(v, float) and math.isnan(v)) for v in values)
+
+
+def nodata_changed(src, path, cancelled=None):
+    """Compare which pixels are NoData in ``src`` and in the written file, band by band.
+
+    Returns None when they match, else a short message. Reads both rasters once, a row of
+    output blocks at a time, and stops at the first window that differs. With NumPy the test is
+    exact. Without it, GDAL's NoData masks are compared; those accept a float within a few
+    rounding steps of the NoData value (32766.99 for 32767), which stricter readers do not."""
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    out = gdal.Open(path, gdal.GA_ReadOnly)
+    if out is None:
+        return 'the written file cannot be opened'
+    try:
+        w, h = src.RasterXSize, src.RasterYSize
+        for i in range(1, min(src.RasterCount, out.RasterCount) + 1):
+            sb, ob = src.GetRasterBand(i), out.GetRasterBand(i)
+            nodata = sb.GetNoDataValue()
+            if nodata is None or (isinstance(nodata, float) and math.isnan(nodata)):
+                continue
+            sm, om = sb.GetMaskBand(), ob.GetMaskBand()
+            step = max(256, ob.GetBlockSize()[1])
+            step = max(1, min(step, 16_000_000 // max(1, w)))     # at most 16 million pixels at once
+            as_double = gdal.GDT_Float64
+            exact = np is not None and not gdal.DataTypeIsComplex(sb.DataType)
+            if exact and sb.DataType == gdal.GDT_Float32:
+                nodata = float(np.float32(nodata))      # as stored: a tag of 9999.1 is 9999.0996 in the pixels
+            for y in range(0, h, step):
+                if cancelled is not None and cancelled():
+                    return None                                    # the caller handles the cancel
+                n = min(step, h - y)
+                if exact:
+                    a = np.frombuffer(sb.ReadRaster(0, y, w, n, buf_type=as_double), 'f8') == nodata
+                    b = np.frombuffer(ob.ReadRaster(0, y, w, n, buf_type=as_double), 'f8') == nodata
+                    same = np.array_equal(a, b)
+                else:
+                    same = sm.ReadRaster(0, y, w, n) == om.ReadRaster(0, y, w, n)
+                if not same:
+                    return 'NoData pixels of band {} no longer hold {:g}'.format(i, nodata)
+    finally:
+        out = None
+    return None
 
 
 def _same_number(a, b):
