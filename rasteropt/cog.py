@@ -540,7 +540,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
         max_z_error = 0.0
         if compress in LERC_NAMES:
-            max_z_error, unit_note = verify.lerc_limit(src_ds, *getattr(self, '_max_error', (0.0, FILE_UNITS)))
+            max_z_error, unit_note = verify.lerc_limit(
+                src_ds, *getattr(self, '_max_error', (0.0, FILE_UNITS)), auto=getattr(self, '_auto_route', False))
             if unit_note:
                 feedback.pushInfo('  ' + unit_note)
         swap = lossless_lerc_swap(compress, max_z_error, dtype_nm,

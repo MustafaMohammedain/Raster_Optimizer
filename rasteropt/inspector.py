@@ -1057,7 +1057,8 @@ def dry_run_estimate(cfg):
             elif eff_comp == 'WEBP':
                 opts.append('WEBP_LEVEL={}'.format(jq))
             elif eff_comp in LERC_COMPRESSIONS:
-                opts.append('MAX_Z_ERROR={:g}'.format(verify.lerc_limit(ds, *max_error_setting(cfg))[0]))
+                opts.append('MAX_Z_ERROR={:g}'.format(verify.lerc_limit(
+                    ds, *max_error_setting(cfg), auto=auto_route)[0]))
                 if eff_comp == 'LERC_ZSTD':
                     opts.append('ZSTD_LEVEL={}'.format(
                         {'fast': 1, 'balanced': 3, 'max': 9}.get(effort, 3) if mode == 'cog' else zstd_level))

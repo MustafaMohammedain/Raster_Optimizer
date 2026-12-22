@@ -832,7 +832,8 @@ class RasterCompressor:
 
             limit = 0.0
             if eff_comp in LERC_COMPRESSIONS:
-                limit, unit_note = verify.lerc_limit(src_ds, *p.get("max_error", (0.0, FILE_UNITS)))
+                limit, unit_note = verify.lerc_limit(src_ds, *p.get("max_error", (0.0, FILE_UNITS)),
+                                                     auto=bool(p.get("auto_route")))
                 if unit_note:
                     fb.push_info("  " + unit_note)
             p = dict(p, max_z_error=limit)          # in this raster's own numbers; the overviews use it too

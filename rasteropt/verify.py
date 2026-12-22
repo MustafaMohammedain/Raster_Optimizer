@@ -10,7 +10,8 @@ import array
 import logging
 import math
 
-from .common import CLASS_DTYPES, FILE_UNITS, error_in_raster, looks_like_classes, metres_per_unit
+from .common import (AUTO_SMALL_MAX_Z_ERROR, AUTO_SMALL_SPAN, CLASS_DTYPES, FILE_UNITS, error_in_raster,
+                     looks_like_classes, metres_per_unit)
 
 gdal = None     # injected by rasteropt.worker
 
@@ -191,12 +192,28 @@ def apply_fourth_band(ds, mode):
     return vrt, note, True
 
 
-def lerc_limit(ds, value, unit):
+def _small_values(ds):
+    """True when a band's values span less than AUTO_SMALL_SPAN (from a sample of the raster's blocks)."""
+    for i in range(1, ds.RasterCount + 1):
+        try:
+            low, high = ds.GetRasterBand(i).ComputeRasterMinMax(True)
+        except Exception as exc:                # no valid pixel in the sample
+            _log.debug('range of band %d not read: %s', i, exc)
+            continue
+        if high - low < AUTO_SMALL_SPAN:
+            return True
+    return False
+
+
+def lerc_limit(ds, value, unit, auto=False):
     """The LERC max error for ``ds`` in the numbers it stores, and a line for the log (or None).
 
     ``value`` with the unit "file" is used as it is. A length (1 cm) is converted with the band's own
     height unit and scale; GDAL takes that unit from the band or from the vertical coordinate system.
-    When the bands differ, the smallest limit counts."""
+    When the bands differ, the smallest limit counts.
+
+    ``auto`` (Auto-route chose the 1 cm): a raster with small values and no height unit, such as
+    reflectance, gets a much tighter limit (see common.AUTO_SMALL_SPAN)."""
     if not value or str(unit).lower() == FILE_UNITS:
         return float(value or 0), None
     limits = []
@@ -206,6 +223,11 @@ def lerc_limit(ds, value, unit):
         limits.append((error_in_raster(value, unit, name, b.GetScale()), name, b.GetScale()))
     limit, name, scale = min(limits, key=lambda t: t[0])
     if metres_per_unit(name) is None:
+        if auto and all(metres_per_unit(n) is None for _l, n, _s in limits) and _small_values(ds):
+            return AUTO_SMALL_MAX_Z_ERROR, (
+                'Max error: {:g} instead of {:g} {}: the values span less than {:g} and no height unit is named, '
+                'so this is probably not elevation (reflectance, an index). For a very flat DEM, choose LERC and '
+                'set the max error yourself.'.format(AUTO_SMALL_MAX_Z_ERROR, value, unit, AUTO_SMALL_SPAN))
         return limit, ('Max error: {:g} {} = {:g} in this raster ({}, so metres are assumed)'.format(
             value, unit, limit, 'its unit {!r} is not a height unit we know'.format(name) if name else
             'it does not name a height unit'))

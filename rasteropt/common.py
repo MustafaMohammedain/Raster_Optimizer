@@ -126,6 +126,10 @@ def compute_savings(original_bytes, final_bytes):
 
 # ── auto-route ────────────────────────────────────────────────────────────────
 AUTO_LOSSY_MAX_Z_ERROR = (1.0, "cm")     # Auto-route with Lossy: float rasters get LERC within 1 cm
+# ... unless the raster names no height unit and its values span less than 2.5 (reflectance, NDVI,
+# coherence). There 0.01 is a real change: on a Landsat reflectance scene the mean error was 2.2% at
+# 0.01 and 0.02% at 0.0001, and 0.0001 still took 41% of the lossless size.
+AUTO_SMALL_SPAN, AUTO_SMALL_MAX_Z_ERROR = 2.5, 0.0001
 
 
 def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha_last=False, zstd_ok=True,

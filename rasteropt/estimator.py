@@ -261,7 +261,7 @@ def _estimate_raster(path, cfg):
                            zstd_ok='ZSTD' in drv_opts,
                            lossless_only=str(cfg.get('quality_mode') or '').lower() == 'lossless',
                            lossy=str(cfg.get('quality_mode') or '').lower() == 'lossy')
-    mze = verify.lerc_limit(ds4, *max_error_setting(cfg))[0] if comp in LERC_FAMILY else 0.0
+    mze = verify.lerc_limit(ds4, *max_error_setting(cfg), auto=bool(cfg.get('auto_route')))[0] if comp in LERC_FAMILY else 0.0
     swap = lossless_lerc_swap(comp, mze, dtype, zstd_ok='ZSTD' in drv_opts,
                               keep_lerc=bool(cfg.get('keep_lossless_lerc')))
     if swap:

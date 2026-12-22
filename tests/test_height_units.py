@@ -32,6 +32,15 @@ for name, crs, unit, size, scale in (
     if unit: b.SetUnitType(unit)
     if scale: b.SetScale(scale)
     b = ds = None
+# reflectance, 0.02 to 0.5, and a flat DEM (1 m of relief) with and without its unit
+for name, values, unit in (('reflectance', [(z - 57) * .02 + .25 for z in metres], None), ('flat_m', [(z - 57) * .06 for z in metres], 'm'),
+                           ('flat', [(z - 57) * .06 for z in metres], None)):
+    ds = gdal.GetDriverByName('GTiff').Create(os.path.join(out, name + '.tif'), N, N, 1, gdal.GDT_Float32)
+    b = ds.GetRasterBand(1)
+    b.WriteRaster(0, 0, N, N, array.array('f', [-9999 if i % 7 == 0 else v for i, v in enumerate(values)]).tobytes())
+    b.SetNoDataValue(-9999)
+    if unit: b.SetUnitType(unit)
+    b = ds = None
 """
 
 READ = r"""
@@ -134,6 +143,17 @@ class TestHeightUnits(unittest.TestCase):
                         self.assertGreater(got["err"] * size, 0.008)        # the whole centimetre is used
                         self.assertEqual(got["unit"][0], got["unit"][1])
                         self.assertIn("metres are assumed" if name == "unnamed" else "height unit:", log)
+
+    def test_auto_route_is_gentle_with_small_values(self):
+        for mode in ("cog", "compress"):
+            for name, limit in (("reflectance", 0.0001), ("flat", 0.0001), ("flat_m", 0.01)):
+                with self.subTest(mode=mode, raster=name):
+                    got, log, _row = self._run(name, mode, auto_route=True, quality_mode="lossy")
+                    self.assertEqual(got["codec"], "LERC_DEFLATE")
+                    self.assertTrue(limit * 0.8 < got["err"] <= limit * 1.001, got["err"])
+                    self.assertEqual("probably not elevation" in log, limit == 0.0001)
+        got, _log, _row = self._run("reflectance", "cog", max_z_error=1, max_z_error_unit="cm")   # chosen by hand
+        self.assertGreater(got["err"], 0.008)
 
     def test_a_plain_number_stays_in_the_rasters_units(self):
         got, _log, _row = self._run("usfoot_crs", "cog", max_z_error=0.01)
