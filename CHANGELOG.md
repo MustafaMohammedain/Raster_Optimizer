@@ -3,6 +3,45 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Data safety
+- **Lossy LERC no longer turns NoData into elevations.** LERC rounds NoData pixels like any other, so a
+  NoData value above the data (`9999`, `32767`) or inside its range (`0` on a coastal DEM) could come back
+  as 9998.99. On a 13-megapixel DEM with NoData `9999`, 23,210 of 3,967,391 NoData pixels became
+  elevations, and the output still passed its check. The *DEM ±1 cm* preset, LERC with a max error and
+  Auto-route with Lossy were affected, in the app, the command line and both plugins. The NoData pixels of
+  such an output are now compared with the source one by one; if any moved, the raster is written lossless
+  instead and the log says so. A NoData value below the data (such as `-9999`), and NaN, keep LERC. The check
+  took 1.5 s on a 12000 x 12000 DEM that took 6.2 s to write.
+
+### Auto-route and presets
+- **Auto-route with Lossy always uses the documented 1 cm.** It used the hidden LERC max error, so 0.5
+  typed for one DEM was also used for the next batch under Auto-route.
+- **The Auto-route banner names LERC when DEMs are written lossy.** It said ZSTD in both cases.
+- **The 4th-band choice reaches the queue and the size estimate.** *Data* still showed JPEG, and
+  *Transparency* showed "ZSTD, lossless" for a raster that was then written as JPEG.
+- **Auto-route warns about NoData edges** when it picks JPEG for a raster with NoData, as the RGB Ortho
+  preset does.
+- **One preset is active at a time.** In Compress, Thematic and Max Archive lit up together, and both were
+  named Max Archive. A preset picked in Optimize is now followed in Compress, and the other way round.
+- **Smaller Compress outputs without tiling:** strips are 64 rows high instead of GDAL's 8 KB (often one row).
+  A Float32 DEM within 1 cm went from 24.1 to 18.8 MB, a palette map from 0.14 to 0.08 MB. The size
+  estimate for the test files is now within 5% (it was up to 43% too low).
+- The log header names Auto-route and the real overview resampling. The size estimate resamples to a new
+  pixel size the way the writer does.
+
+### GDAL environments
+- **The newest GDAL that works is used** when a PC has several. Before, the first folder in alphabetical
+  order won, which is usually the oldest QGIS. Order: has the COG driver, is a normal release (not a
+  development build or a withdrawn one), can write the codecs the presets use, then the version.
+- **Your own choice stays.** An environment picked in the GDAL dialog, or saved by an earlier version, is
+  never replaced; the app says when a newer one is installed. An automatic choice moves to a newer GDAL at
+  the next start. The command line keeps the saved environment, so scripts do not change GDAL by themselves,
+  and the Windows download keeps the GDAL it was tested with.
+- **Each environment must pass a write test.** One with a missing PROJ database used to count as usable, and
+  then every Optimize run failed.
+
 ## 1.2.0 — 2026-12-20
 
 - **Native app window (prototype):** `--native` opens the same interface in a window of its own

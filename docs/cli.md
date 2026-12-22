@@ -8,8 +8,8 @@ python -m rasteropt --cli <command> [options]
 ```
 
 Run it from the folder that holds `rasteropt`, with any Python 3.8+. GDAL does not have to be in that
-Python. The command line uses the GDAL environment you selected in the app. Failing that, it uses
-the first one it finds with the COG driver, or else the first one with GDAL.
+Python. The command line uses the GDAL environment saved by the app. Without one, it uses the newest GDAL
+it finds that has the COG driver and passes a write test.
 
 | Command | What it does |
 |---|---|
@@ -56,7 +56,8 @@ the first one it finds with the COG driver, or else the first one with GDAL.
 - palette and 1-bit rasters get DEFLATE;
 - everything else, including RGB + NIR, gets ZSTD.
 
-Without ZSTD in your GDAL build, DEFLATE replaces ZSTD.
+Without ZSTD in your GDAL build, DEFLATE replaces ZSTD. `--lossless-only` sends RGB to ZSTD instead of
+JPEG. `--max-z-error` has no effect with `--auto-route`: the command line never routes a DEM to lossy LERC.
 
 ## `cog`
 
@@ -69,7 +70,7 @@ python -m rasteropt --cli cog inputs... [options]
 | `--effort fast\|balanced\|max` | How hard DEFLATE, ZSTD, LERC_DEFLATE or LERC_ZSTD work. Default `balanced` |
 | `--blocksize 256\|512\|1024\|2048` | Tile size in pixels. Default `512` |
 | `--no-overviews` | Do not build overview levels |
-| `--resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC` | Overview resampling. `AUTO`: nearest neighbour for palette rasters, average otherwise |
+| `--resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC\|LANCZOS` | Overview resampling. `AUTO`: nearest neighbour for palette and 1-bit rasters, Lanczos for 8-bit RGB, average otherwise |
 | `--mask-black` | Make every pure-black `(0, 0, 0)` pixel transparent (3-band 8-bit RGB only); removes black borders |
 | `--pixel-size SIZE` | Resample to this pixel size (GSD), in the units of the coordinate system |
 | `--pixel-resampling METHOD` | Resampling for `--pixel-size`: `AUTO`, `AVERAGE`, `BILINEAR`, `CUBIC`, `CUBICSPLINE`, `LANCZOS`, `NEAREST`, `MODE` |
@@ -95,7 +96,7 @@ python -m rasteropt --cli compress inputs... [options]
 | `--blocksize 256\|512\|1024` | Tile size in pixels |
 | `--bigtiff IF_SAFER\|IF_NEEDED\|YES\|NO` | BigTIFF container (needed above 4 GB) |
 | `--overviews` | Build internal overview levels |
-| `--ovr-resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC` | Overview resampling |
+| `--ovr-resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC\|LANCZOS` | Overview resampling |
 | `--keep-smaller` | Size guard: keep the original when the output would be larger |
 
 ## `inspect`

@@ -68,7 +68,7 @@ Use **Compress** for a smaller GeoTIFF or **Advisor** to compare codecs on a sam
 - **Viewing copies** · Try JPEG or WebP for RGB imagery. Check sharp edges at full resolution.
 - **Exact values** · Use lossless ZSTD, DEFLATE or LZW for analytical data. Use nearest-neighbour overviews for class codes.
 - **Elevation** · Set LERC error in the stored height units. One centimetre is 0.01 m or about 0.0328 US survey feet.
-- **Mixed batches** · Auto-route picks a codec per raster and can use lossy JPEG for 8-bit RGB. Choose a lossless codec explicitly when every value must be preserved.
+- **Mixed batches** · Auto-route picks a codec per raster. With **Lossless** chosen, every value is kept; with **Lossy**, 8-bit RGB goes to JPEG and DEMs to LERC within 1 cm.
 
 </details>
 

@@ -76,9 +76,18 @@ at all.
 app, `OSGeo4W*` folders on each drive, `QGIS*` installs under Program Files, and Conda, Miniforge
 and Mambaforge environments. Each candidate is probed in its own process.
 The probe reports the GDAL version, whether the COG and GTiff drivers exist, and which codecs the
-GTiff and COG drivers can write (ZSTD, WebP, LERC). A candidate counts as usable when GDAL imports
-and the GTiff driver is present. The GDAL dialog can also add a `python.exe` by hand, or install a
-pre-built GDAL wheel.
+GTiff and COG drivers can write (ZSTD, WebP, LERC), and writes one small georeferenced COG in memory. A
+candidate counts as usable when GDAL imports, the GTiff driver is present and that write test passes (it
+fails, for example, when `PROJ_LIB` points to another program's PROJ database). The GDAL dialog can also
+add a `python.exe` by hand, or install a pre-built GDAL wheel.
+
+`engine_rank()` orders usable environments: the COG driver, a normal release rather than a development
+build or a withdrawn version, the codecs the presets need, then the newest GDAL. The version matters for
+the output: before 3.9.2, the COG driver let the black collar of an RGBA orthomosaic bleed into its JPEG
+overviews ([GDAL release notes](https://github.com/OSGeo/gdal/blob/master/NEWS.md), 3.9.2, #10536). `settings.json` records whether
+an environment was picked by hand (`chosen`): a manual choice is never replaced, only a newer GDAL is
+offered; an automatic one is re-evaluated at each start of the app. The Windows download always starts with
+its own GDAL.
 
 ## Engine processes (`worker.py`)
 
@@ -120,7 +129,8 @@ For every file:
    - pixel size and band count;
    - data type;
    - coordinate system and geotransform;
-   - NoData;
+   - NoData: the value, and after lossy LERC also which pixels hold it (`nodata_changed`). If the max
+     error moved any, the raster is written again, lossless;
    - the mask, where one applies.
 4. **Replace.** Only a file that passes the check is moved over the target, with `os.replace`. Stale
    `.aux.xml`, `.ovr` and `.msk` side files of the old output are removed.
@@ -135,14 +145,16 @@ into the output. Inspect, statistics and previews never write a `.aux.xml`; see
 
 ## Auto-route
 
-Auto-route picks a codec per raster, from the data:
+Auto-route picks a codec per raster, from the data and the Lossless / Lossy choice (`common.route_codec`).
+The rules below are for Lossy, and for the command line and the plugins, which have no such choice; with
+Lossless, RGB also goes to ZSTD:
 - **8-bit RGB, or RGB plus an alpha band → JPEG.** If the "alpha" band's values look like data
   rather than transparency, JPEG is not used: any value other than 0 or 255 counts as data. Up to
   32 megapixels every tile of the band is read; above that, a sample of whole tiles spread over the
   raster (the corners, the centre and an even grid, about 32 megapixels in all). If the band cannot be
   read it is treated as data. The log says which check was made.
 - **Floating-point rasters → ZSTD** with the floating-point predictor, or DEFLATE when the GDAL
-  build has no ZSTD.
+  build has no ZSTD. With Lossy chosen in the app: LERC+DEFLATE within 0.01 (`AUTO_LOSSY_MAX_Z_ERROR`).
 - **Palette and 1-bit rasters → DEFLATE.** With overview resampling on Auto, their overviews use
   nearest neighbour, so classes are never blended.
 - **Everything else, including RGB + NIR → lossless ZSTD**, or DEFLATE when the GDAL build has no

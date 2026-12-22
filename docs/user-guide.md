@@ -137,24 +137,34 @@ A folder row sums up its rasters after a batch, for example **3 of 3 done**.
 |---|---|---|
 | **Auto-route** | A codec per raster, by its data | A codec per raster, by its data |
 | **RGB Ortho** | JPEG quality 80, 512 px tiles | JPEG quality 85 |
-| **DEM / DSM** | ZSTD at Balanced level, 512 px tiles, average overviews | ZSTD level 6 |
+| **DEM** (Lossless) | ZSTD at Balanced level, 512 px tiles, average overviews | ZSTD level 6 |
+| **DEM** (Lossy) | LERC+DEFLATE, every pixel within 0.01 (1 cm on a metric DEM), 512 px tiles, average overviews | LERC+DEFLATE within 0.01 |
 | **Thematic** | DEFLATE at Smallest level, 256 px tiles, nearest-neighbour overviews | DEFLATE level 9 |
 | **Max Archive** | DEFLATE at Smallest level, 512 px tiles | DEFLATE level 9 |
 
-When your GDAL build has no ZSTD, DEM / DSM uses DEFLATE.
+Choose **Lossless** or **Lossy** first: only the presets of that type are shown. When your GDAL build has
+no ZSTD, the lossless DEM preset uses DEFLATE. A preset picked in one workspace is followed in the other,
+with that workspace's values.
 
 When you change a setting after choosing a preset, the panel says **Modified**, with a **Reset**
 link. **+ Save** stores the current settings under your own name; they appear as chips
 under the tabs.
 
-**Auto-route** picks the codec per raster:
-- 8-bit RGB, or RGB plus an alpha band → JPEG;
-- floating-point rasters, such as DEMs → ZSTD with the floating-point predictor;
-- palette and 1-bit maps → DEFLATE;
-- everything else, including RGB + NIR → lossless ZSTD.
+**Auto-route** picks the codec per raster, within the type you chose:
+
+| Raster | Lossless | Lossy |
+|---|---|---|
+| 8-bit RGB, or RGB plus an alpha band | ZSTD | JPEG |
+| Floating point, such as DEMs | ZSTD with the floating-point predictor | LERC+DEFLATE within 0.01 of the raster's unit |
+| Palette and 1-bit maps | DEFLATE | DEFLATE (lossless) |
+| Everything else, including RGB + NIR | ZSTD | ZSTD (lossless) |
 
 ZSTD becomes DEFLATE when your GDAL build has no ZSTD. A 4th band counts as transparency only when
-it is marked as alpha and holds mostly 0 and 255; otherwise the raster stays lossless.
+it is marked as alpha and holds nothing but 0 and 255; otherwise the raster stays lossless.
+
+The Lossy limit of 0.01 is meant for elevations in metres. On floating-point data with small values, such
+as reflectance or NDVI (0 to 1), 0.01 is a large error: choose Lossless for those. A class map without a
+palette looks like any other single band, so its overviews are averaged: use the Thematic preset for it.
 
 **Compression**, **Tiling & Overviews** and **Transforms** are rows that open on a click. A closed
 row shows its current setting, for example "512 px · overviews on". Rows stay open or closed as you
@@ -179,7 +189,7 @@ leave them.
 **Tiling & Overviews.**
 - Optimize always tiles. Choose the **tile size** (256 to 2048 px) and whether to **build
   overview pyramids**, with their resampling. **Auto** uses nearest neighbour for palette and 1-bit
-  rasters, and average otherwise.
+  rasters, Lanczos for 8-bit RGB, and average otherwise.
 - In Compress, tiling and overviews are off by default. Turn on **internal tiling** and
   **overviews** in this row if you want them.
 
@@ -257,7 +267,9 @@ Rasters you add during a batch are marked **Next batch**. Click **Queue … for 
 batch bar to run them as soon as the current batch ends.
 
 Each output is written to a temporary file, checked against its source, and only then saved under
-its name. The check covers size, bands, data type, coordinate system, geotransform and NoData.
+its name. The check covers size, bands, data type, coordinate system, geotransform and NoData. With lossy
+LERC it also compares which pixels are NoData; if the max error moved any, the raster is written lossless
+instead.
 
 ### Results and log
 
