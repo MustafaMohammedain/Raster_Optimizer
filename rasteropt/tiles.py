@@ -105,6 +105,8 @@ def _mosaic(paths, name, folder, log):
     size = (vrt.RasterXSize, vrt.RasterYSize)
     vrt = None
     set_virtual_size(out, sum(file_size_bytes(p) for p in paths))
+    newest = max(os.path.getmtime(p) for p in paths)
+    os.utime(out, (newest, newest))                             # the date a STAC item falls back to
     log("Mosaic: {} rasters -> {} x {} px".format(len(paths), *size))
     return out
 
@@ -126,6 +128,7 @@ def _split(path, size, folder, log, stem):
             tile = gdal.Translate(out, ds, format="VRT", srcWin=win)
             verify.keep_units(ds, tile)
             tile = None
+            os.utime(out, (os.path.getmtime(path), os.path.getmtime(path)))
             set_virtual_size(out, int(total * win[2] * win[3] / float(w * h)))
             outs.append(out)
     log("Split: {} -> {} x {} tiles of up to {} px".format(os.path.basename(path), nx, ny, size))

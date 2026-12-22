@@ -78,6 +78,11 @@ def _part(srs, names):
     return None
 
 
+def horizontal(srs):
+    """The horizontal part of a coordinate system: enough to move a point on the map, and no geoid grid needed."""
+    return (_part(srs, ("PROJCRS", "GEOGCRS", "GEODCRS")) if srs.IsCompound() else None) or srs.Clone()
+
+
 class Plan:
     """How to warp one raster: ``kw`` for gdal.Warp, ``notes`` for the log, and what ``finish`` still does."""
 
@@ -107,7 +112,7 @@ def options(ds, cfg, classes=False):
     if src_srs.IsCompound():
         # Heights stay as they are, so only the horizontal parts are transformed. Otherwise PROJ may look for a
         # geoid grid, and the warp fails when that grid is not installed.
-        src_flat = _part(src_srs, ("PROJCRS", "GEOGCRS", "GEODCRS"))
+        src_flat = horizontal(src_srs)
         vertical = _part(src_srs, ("VERTCRS",))
         if dst.IsCompound():
             raise ReprojectError("Converting heights to another height system is not supported. Give a horizontal coordinate system.")

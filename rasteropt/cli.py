@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import __version__, app, cog_base, common, compress, engine, prepare, report
+from . import __version__, app, cog_base, common, compress, engine, prepare, report, watch
 
 
 def _report_path(text):
@@ -54,6 +54,12 @@ def _add_common_io(p, default_suffix):
                    help="Give every raster this NoData value; pixels that hold the old value are rewritten.")
     p.add_argument("--nodata-mask", action="store_true",
                    help="JPEG / WebP: store NoData pixels as an exact on/off mask, so the edges stay clean.")
+    p.add_argument("--stac", action="store_true",
+                   help="Write a STAC item (JSON) beside each output, with its footprint, grid, bands and checksum.")
+    p.add_argument("--stac-date", default="", metavar="DATE",
+                   help="Survey date for --stac, such as 2026-12-22. Without it: the date in the file, else of the file.")
+    p.add_argument("--watch", type=int, default=0, metavar="SECONDS",
+                   help="Keep running: look into the input folders every SECONDS and process each new raster once it is complete.")
     p.add_argument("--dry-run", action="store_true",
                    help="Write nothing: print the output name, codec and estimated size of each raster.")
     p.add_argument("--report", type=_report_path, metavar="FILE",
@@ -351,7 +357,7 @@ def main(argv=None):
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
         blocksize=args.blocksize, sparse_tiles=args.sparse, nodata_mask=args.nodata_mask,
-        mosaic_name=args.mosaic, split_px=args.split, bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
+        mosaic_name=args.mosaic, split_px=args.split, stac=args.stac, stac_datetime=args.stac_date, bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )
     if args.cmd == "cog":
@@ -367,6 +373,20 @@ def main(argv=None):
                    tiled=not args.no_tile, bigtiff=args.bigtiff, overviews=args.overviews,
                    ovr_resampling=args.ovr_resampling, keep_smaller=args.keep_smaller)
 
+    if args.stac_date:
+        from .stac import StacError, parse_datetime
+        try:
+            parse_datetime(args.stac_date)
+        except StacError as exc:
+            print("Error: {}".format(exc), file=sys.stderr)
+            return 2
+    if args.watch:
+        problem = ("--watch needs at least 2 seconds." if args.watch < 2 else "--watch needs a folder to look into." if not folders else
+                   "--watch cannot be used with --mosaic, --dry-run or --report." if args.mosaic or args.dry_run or args.report else "")
+        if problem:
+            print("Error: {}".format(problem), file=sys.stderr)
+            return 2
+        return watch.run(cfg, args.watch, lambda c: _run_worker(eng, c), if_exists_given="--if-exists" in (argv if argv is not None else sys.argv))
     log = sys.stderr if args.report == "-" else sys.stdout
     if args.dry_run:
         rows, code = _dry_run(eng, cfg, log)

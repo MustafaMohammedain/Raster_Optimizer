@@ -51,6 +51,9 @@ it finds that has the COG driver and passes a write test.
 | `--drop-opaque-alpha` | Leave out an alpha band that is 255 everywhere |
 | `--to-8bit [percent\|minmax]` | Scale each band to 8 bits for viewing: from the 2nd to the 98th percentile (default), or from minimum to maximum |
 | `--set-nodata VALUE` | Give every raster this NoData value. Pixels that hold the old value are rewritten; a value that real data already uses is refused |
+| `--stac` | Write a STAC 1.1.0 item (JSON) beside each output: footprint, grid, bands, size and SHA-256 checksum |
+| `--stac-date DATE` | Survey date for `--stac`, such as `2026-12-22`. Without it, the date stored in the file, else the date of the file |
+| `--watch SECONDS` | Keep running and process each new raster in the input folders once it is complete: the same size and date on two looks in a row. Ctrl+C stops it. Existing outputs are skipped unless `--if-exists` says otherwise |
 | `--nodata-mask` | JPEG / WebP: store NoData as an exact on/off mask instead of a pixel value, so the edges stay clean |
 | `--sparse` | Do not write empty tiles (`SPARSE_OK=TRUE`) |
 | `-c, --compression CODEC` | `DEFLATE`, `ZSTD`, `LZW`, `JPEG`, `WEBP`, `LERC`, `LERC_DEFLATE` or `LERC_ZSTD` |
@@ -94,6 +97,8 @@ python -m rasteropt --cli cog inputs... [options]
 | `--mask-black` | Make every pure-black `(0, 0, 0)` pixel transparent (3-band 8-bit RGB only); removes black borders |
 | `--pixel-size SIZE` | Resample to this pixel size (GSD), in the units of the coordinate system |
 | `--pixel-resampling METHOD` | Resampling for `--pixel-size`: `AUTO`, `AVERAGE`, `BILINEAR`, `CUBIC`, `CUBICSPLINE`, `LANCZOS`, `NEAREST`, `MODE` |
+| `--to-crs EPSG:CODE` | Convert to another coordinate system. `--pixel-size` is then in its units. Heights and their system stay as they are. The empty corners become NoData or transparent |
+| `--web-tiles` | Align the output to the tile grid of web maps: EPSG:3857, 256 px tiles, at the zoom level closest to the source's pixel size |
 | `--clip FILE` | Clip to the polygons in a vector file (KML, KMZ, GeoPackage, Shapefile, GeoJSON, GML) |
 | `--clip-layer NAME` | Layer to use from `--clip` |
 | `--clip-where SQL` | Attribute filter for `--clip`, for example `"phase = 2"` |
@@ -180,6 +185,15 @@ python -m rasteropt --cli compress D:\DEMs --recursive -c ZSTD --level 6 --keep-
 
 # DEMs to COG with LERC+ZSTD, every pixel within 1 cm, whether the DEM is in metres or feet
 python -m rasteropt --cli cog D:\DEMs --recursive -c LERC_ZSTD --max-z-error 1cm -o D:\DEM_COGs
+
+# A tiled delivery as one COG, for a web map, with a STAC item
+python -m rasteropt --cli cog D:\Tiles --mosaic site_ortho --auto-route --web-tiles --stac --stac-date 2026-12-01 -o D:\Web
+
+# One NoData value for a mixed set of DEMs, within 1 cm
+python -m rasteropt --cli cog D:\DEMs --set-nodata -9999 -c LERC_DEFLATE --max-z-error 1cm -o D:\DEM_COGs
+
+# Optimize every ortho that the photogrammetry software exports, as soon as it is finished
+python -m rasteropt --cli cog D:\Exports --recursive --auto-route --watch 30 -o D:\COGs
 
 # Check a delivered COG
 python -m rasteropt --cli inspect D:\COGs\site_COG.tif

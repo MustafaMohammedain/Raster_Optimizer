@@ -553,6 +553,7 @@ class PipeFeedback:
         self._stage = None
         self._pipe_ok = True
         self.failed = 0                 # file rows whose status is an error
+        self.on_result = None           # called with each result row before it is sent
         self._log = self._open(log_file)
         self._stream = self._open(stream_file)
 
@@ -617,6 +618,8 @@ class PipeFeedback:
     def file_result(self, result):
         if isinstance(result, dict) and "status" in result and result.get("status") not in self.OK_STATUSES:
             self.failed += 1
+        if self.on_result is not None:
+            self.on_result(result)
         self._emit("R|" + json.dumps(result, default=str))
 
     def done(self, ok, count, skipped=0):

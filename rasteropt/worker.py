@@ -22,8 +22,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, tiles, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, tiles, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, stac, tiles, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, stac, tiles, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
@@ -53,6 +53,8 @@ def run_worker(cfg_path):
         try:
             if mode != "bench":
                 cfg, folder = tiles.expand(cfg, fb.push_info)
+                if cfg.get("stac"):
+                    fb.on_result = _stac_writer(cfg, fb)
             if mode == "compress":
                 ok, count, skipped = compress.RasterCompressor().run(cfg, fb)
             elif mode == "bench":
@@ -76,6 +78,21 @@ def run_worker(cfg_path):
         return 0 if (ok or skipped) else 1
     finally:
         fb.close()
+
+
+def _stac_writer(cfg, fb):
+    """Writes a STAC item for each finished output. A failure is a warning: the raster itself is fine."""
+    from . import stac
+
+    def write(row):
+        if row.get("status") != "OK":
+            return
+        try:
+            row["stac"], note = stac.write(row["output"], row["input"], cfg.get("stac_datetime") or None)
+            fb.push_info("  STAC item: {}  ({})".format(os.path.basename(row["stac"]), note))
+        except Exception as exc:
+            fb.push_info("  WARNING: no STAC item for {}: {}".format(os.path.basename(row["output"]), exc))
+    return write
 
 
 def _emit(marker, obj):
