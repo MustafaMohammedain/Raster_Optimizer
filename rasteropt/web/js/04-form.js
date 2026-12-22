@@ -275,7 +275,7 @@ function renderWhispers() {
   const ovrPick = inspected.length
     ? (() => {
       // same rule as rasteropt/common.py auto_overview_resampling
-      const picks = new Set(inspected.map(i => (i.has_color_table || i.nbits === 1) ? 'Nearest'
+      const picks = new Set(inspected.map(i => (i.has_color_table || i.nbits === 1 || i.class_like) ? 'Nearest'
         : (i.dtype === 'Byte' && (i.bands === 3 || i.bands === 4)) ? 'Lanczos' : 'Average'));
       return `→ ${[...picks].join(' / ')}`;
     })()

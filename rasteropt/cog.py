@@ -245,7 +245,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             if (compress in LOSSY or self._cog_option_supported('OVERVIEW_COMPRESS')) else
             'legacy GDAL: source .ovr + FORCE_USE_EXISTING (fallback IGNORE_EXISTING)'))
         feedback.pushInfo('  Resampling   : {}'.format(
-            'AUTO (NEAREST for palette / 1-bit, LANCZOS for 8-bit RGB, otherwise AVERAGE)'
+            'AUTO (NEAREST for class maps, LANCZOS for 8-bit RGB, otherwise AVERAGE)'
             if resampling == 'AUTO' else resampling))
         feedback.pushInfo('  Sparse tiles : {}'.format('Yes' if sparse_tiles else 'No'))
         if mask_black:
@@ -263,7 +263,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         if resample:
             feedback.pushInfo('  Pixel size   : {:g}  (method: {})'.format(
                 resample['pixel_size'],
-                'AUTO (NEAREST for palette, AVERAGE downsample, BILINEAR upsample)'
+                'AUTO (NEAREST for class maps, AVERAGE downsample, BILINEAR upsample)'
                 if resample['method'] == 'AUTO' else resample['method']))
         if clip:
             feedback.pushInfo('  Clip mask    : {}{}{}'.format(
@@ -555,11 +555,16 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             feedback.pushInfo('        (to write lossless LERC anyway, turn on "Keep LERC" under Advanced codecs)')
             compress = swap
             level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
+        # land cover and masks saved without a palette: averaging would write codes that do not exist
+        wants_auto = (build_ovr and resampling == 'AUTO') or bool(resample and resample['method'] == 'AUTO')
+        classes = wants_auto and nbits != 1 and verify.class_like(src_ds)
         if resampling == 'AUTO':
-            resampling = auto_overview_resampling(dtype_nm, n_bands, has_color_table=pal, nbits=nbits)
+            resampling = auto_overview_resampling(dtype_nm, n_bands, has_color_table=pal, nbits=nbits,
+                                                  class_like=classes)
             if build_ovr:
                 feedback.pushInfo('  Resampling: {} ({})'.format(
                     resampling, 'palette raster' if pal else '1-bit raster' if nbits == 1
+                    else 'few values in patches: a class map without a palette' if classes
                     else 'auto: sharpest for 8-bit RGB photos' if resampling == 'LANCZOS' else 'auto'))
 
         feedback.pushInfo('  {}x{}  |  {} band(s)  |  {}  |  {:.1f} MB'.format(
@@ -653,8 +658,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                     b1 = src_ds.GetRasterBand(1)
                     pal = (b1.GetColorTable() is not None or
                            b1.GetColorInterpretation() == gdal.GCI_PaletteIndex)
-                    if pal:
-                        alg, note = 'near', 'auto - palette raster'
+                    if pal or classes:
+                        alg, note = 'near', 'auto - palette raster' if pal else 'auto - class map without a palette'
                     elif target_res < min(src_px, src_py):
                         alg, note = 'bilinear', 'auto - upsampling'
                     else:

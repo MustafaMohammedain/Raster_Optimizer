@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from rasteropt import compress, engine  # noqa: E402
+from rasteropt import common, compress, engine  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -33,6 +33,12 @@ for tag, nd, shift in (('m9999', -9999., 57), ('p9999', 9999., 57), ('p32767', 3
     make('dem_%s.tif' % tag, [nd if h else z + shift for z, h in zip(dem, hole)], nd)
 rgb = [int(max(1, min(254, 120 + 40 * math.sin(x / 9) + random.gauss(0, 12)))) for y in range(N) for x in range(N)]
 binary = [0 if h else 255 for h in hole]
+# land cover in patches: codes 1..8 (consecutive, so an average is a wrong but valid-looking code)
+patch = [[random.randint(1, 8) for _ in range(N // 16)] for _ in range(N // 16)]
+make('classes.tif', [patch[y // 16][x // 16] for y in range(N) for x in range(N)], None, gdal.GDT_Byte, 'B')
+make('classes_u16.tif', [patch[y // 16][x // 16] * 100 for y in range(N) for x in range(N)], None, gdal.GDT_UInt16, 'H')
+make('gray.tif', rgb, None, gdal.GDT_Byte, 'B')
+make('dem_i16.tif', [int(z * 40) for z in dem], None, gdal.GDT_Int16, 'h')
 make('rgbx_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4)
 make('rgba_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4, alpha=True)
 """
@@ -139,6 +145,67 @@ class TestAutoRouteOutput(unittest.TestCase):
     def test_compress_writes_64_row_strips(self):
         got, _log, _row = self._run("dem_m9999.tif", "compress")
         self.assertEqual(got["block"], [640, 64])
+
+
+    def test_class_maps_without_a_palette_keep_their_codes(self):
+        for name, codes in (("classes.tif", 1), ("classes_u16.tif", 100)):
+            for mode in ("cog", "compress"):
+                with self.subTest(name=name, mode=mode):
+                    _got, log, row = self._run(name, mode, tiled=True, overviews=True, quality_mode="lossless")
+                    self.assertEqual(self._wrong_overview_codes(row), 0)
+                    self.assertIn("class map without a palette", log)
+
+    def test_a_new_pixel_size_keeps_class_codes(self):
+        cfg = self._cfg("classes.tif", "cog", pixel_size_enabled=True, pixel_size=0.15, pixel_resampling="AUTO")
+        log = self._worker("--worker", cfg)
+        row = [json.loads(ln[2:]) for ln in log.splitlines() if ln.startswith("R|")][0]
+        self.assertEqual(row["status"], "OK", log)
+        # each output pixel must hold a code found in the 3 x 3 source pixels around its centre
+        wrong = self._py(r"""
+import sys
+from osgeo import gdal
+gdal.UseExceptions()
+s, o = gdal.Open(sys.argv[1]), gdal.Open(sys.argv[2])
+W, H, w, h = s.RasterXSize, s.RasterYSize, o.RasterXSize, o.RasterYSize
+A, V = s.ReadRaster(0, 0, W, H), o.ReadRaster(0, 0, w, h)
+print(w, sum(V[y * w + x] not in {A[min(H - 1, 3 * y + j) * W + min(W - 1, 3 * x + i)] for i in range(3) for j in range(3)}
+             for y in range(h) for x in range(w)))
+""", row["input"], row["output"]).split()
+        self.assertEqual(wrong, ["213", "0"])
+
+    def test_images_and_dems_are_still_averaged(self):
+        for name in ("gray.tif", "dem_i16.tif", "dem_m9999.tif"):
+            with self.subTest(name=name):
+                _got, log, _row = self._run(name, "cog", quality_mode="lossless")
+                self.assertIn("Resampling: AVERAGE", log)
+
+    def _wrong_overview_codes(self, row):
+        """Overview pixels whose code does not occur in the source pixels they stand for."""
+        code = r"""
+import sys
+from osgeo import gdal
+gdal.UseExceptions()
+s, o = gdal.Open(sys.argv[1]), gdal.Open(sys.argv[2])
+b, v = s.GetRasterBand(1), o.GetRasterBand(1).GetOverview(0)
+import array
+W, H, w, h = s.RasterXSize, s.RasterYSize, v.XSize, v.YSize
+A = array.array('d', b.ReadRaster(0, 0, W, H, buf_type=gdal.GDT_Float64))
+V = array.array('d', v.ReadRaster(0, 0, w, h, buf_type=gdal.GDT_Float64))
+print(sum(V[y * w + x] not in {A[(2 * y + j) * W + 2 * x + i] for i in (0, 1) for j in (0, 1)} for y in range(h) for x in range(w)))
+"""
+        return int(self._py(code, row["input"], row["output"]))
+
+
+class TestLooksLikeClasses(unittest.TestCase):
+    def test_patches_noise_and_many_values(self):
+        import random
+        rnd = random.Random(2)
+        patches = [bytes(10 * (1 + (x // 12 + y // 12) % 7) for x in range(240)) for y in range(60)]
+        self.assertTrue(common.looks_like_classes(patches))
+        self.assertTrue(common.looks_like_classes([bytes(240)] * 4))                                    # an empty mask
+        self.assertFalse(common.looks_like_classes([bytes(rnd.randrange(31) for _ in range(240))] * 9))  # a dark image
+        self.assertFalse(common.looks_like_classes([bytes(range(240))] * 3))                            # a smooth ramp
+        self.assertFalse(common.looks_like_classes([]))
 
 
 class TestStripRows(unittest.TestCase):

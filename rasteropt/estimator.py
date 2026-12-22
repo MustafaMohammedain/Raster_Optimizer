@@ -95,13 +95,14 @@ def _transformed(ds, cfg, notes):
         except (TypeError, ValueError):
             ps = 0.0
         if ps > 0:
+            from . import verify
             from .cog_base import WARP_RESAMPLING_GDAL
             m = str(cfg.get('pixel_resampling') or 'AUTO').upper()
             alg = WARP_RESAMPLING_GDAL.get(m)
             if alg is None:                     # AUTO: the writer's rule (cog._process_one)
                 gt = src.GetGeoTransform()
                 finest = min(math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5]))
-                alg = 'near' if _describe(src)['has_ct'] else 'bilinear' if ps < finest else 'average'
+                alg = 'near' if _describe(src)['has_ct'] or verify.class_like(src) else 'bilinear' if ps < finest else 'average'
             src = gdal.Warp('', src, format='VRT', xRes=ps, yRes=ps, resampleAlg=alg)
     if cfg.get('clip_enabled') and (cfg.get('clip_path') or '').strip():
         kw = dict(format='VRT', cutlineDSName=cfg['clip_path'].strip(),
@@ -298,7 +299,8 @@ def _estimate_raster(path, cfg):
         overviews = bool(cfg.get('overviews', False))
     rs = str(cfg.get('resampling') or 'AUTO').upper()
     if rs == 'AUTO':
-        rs = auto_overview_resampling(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'])
+        rs = auto_overview_resampling(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'],
+                                      class_like=info['nbits'] != 1 and verify.class_like(ds4))
     resample = {'AVERAGE': 'average', 'NEAREST': 'nearest', 'BILINEAR': 'bilinear',
                 'CUBIC': 'cubic', 'LANCZOS': 'lanczos'}.get(rs, 'average')
 

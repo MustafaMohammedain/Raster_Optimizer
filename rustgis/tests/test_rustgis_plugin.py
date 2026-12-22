@@ -1038,3 +1038,19 @@ def test_lossy_lerc_never_moves_nodata(tmp_path):
             assert res["codec"] == codec
             assert any("NoData" in n for n in res["notes"]) == (codec == "ZSTD")
     assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
+
+
+def test_class_map_without_a_palette_keeps_its_codes(tmp_path):
+    rng = np.random.default_rng(5)
+    classes = (np.kron(rng.integers(1, 9, (64, 64)), np.ones((16, 16), int)) * 10).astype(np.uint8)
+    image = rng.normal(120, 30, (1024, 1024)).clip(0, 255).astype(np.uint8)
+    for name, data, nearest in (("classes", classes, True), ("image", image, False)):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=1024, height=1024, count=1, dtype="uint8",
+                           crs=CRS.from_epsg(32640), transform=Affine(10, 0, 600000, 0, -10, 2600000)) as dst:
+            dst.write(data, 1)
+        res = rio_engine.optimize_one_cog(str(src), str(tmp_path / f"{name}_COG.tif"), blocksize=256)
+        assert res["resampling"] == ("NEAREST" if nearest else "AVERAGE")
+        if nearest:
+            with rasterio.open(res["output"], overview_level=0) as ds:
+                assert set(np.unique(ds.read(1))) <= set(np.unique(classes))

@@ -994,7 +994,12 @@ class RasterCompressor:
                 factors = [2]
             resamp = p["ovr_resampling"]
             if resamp == "AUTO":
-                resamp = auto_overview_resampling(dtype_name, ds.RasterCount, has_color_table=has_ct, nbits=nbits)
+                classes = nbits != 1 and verify.class_like(ds)
+                resamp = auto_overview_resampling(dtype_name, ds.RasterCount, has_color_table=has_ct, nbits=nbits,
+                                                  class_like=classes)
+                if classes:
+                    fb.push_info("  Note : few values in patches, a class map without a palette: "
+                                 "nearest-neighbour overviews")
             fb.set_stage("Building {} overview levels ({})".format(len(factors), resamp))
 
             comp = p["compression"]

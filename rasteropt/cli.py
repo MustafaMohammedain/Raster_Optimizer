@@ -63,7 +63,7 @@ def build_parser():
     pc.add_argument("--no-overviews", action="store_true", help="Skip building overview pyramid.")
     pc.add_argument("--resampling", choices=("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"),
                     default="AUTO",
-                    help="Overview resampling. AUTO: LANCZOS for 8-bit RGB photos, NEAREST for palette / 1-bit, "
+                    help="Overview resampling. AUTO: LANCZOS for 8-bit RGB photos, NEAREST for class maps, "
                          "AVERAGE otherwise.")
     pc.add_argument("--mask-black", action="store_true", help="Make every exact (0,0,0) pixel of a 3-band 8-bit RGB raster transparent (removes black borders).")
     pc.add_argument("--pixel-size", type=float, default=0.0, help="Target pixel size (GSD) in CRS units.")

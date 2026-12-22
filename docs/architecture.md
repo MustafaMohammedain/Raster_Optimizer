@@ -156,7 +156,9 @@ Lossless, RGB also goes to ZSTD:
 - **Floating-point rasters → ZSTD** with the floating-point predictor, or DEFLATE when the GDAL
   build has no ZSTD. With Lossy chosen in the app: LERC+DEFLATE within 0.01 (`AUTO_LOSSY_MAX_Z_ERROR`).
 - **Palette and 1-bit rasters → DEFLATE.** With overview resampling on Auto, their overviews use
-  nearest neighbour, so classes are never blended.
+  nearest neighbour, so classes are never blended. The same goes for a class map saved without its
+  palette (`common.looks_like_classes`): one integer band whose sample has at most 50 values and at most
+  45% of side-by-side pixels that differ. It keeps the ZSTD codec, which was smaller than DEFLATE for it.
 - **Everything else, including RGB + NIR → lossless ZSTD**, or DEFLATE when the GDAL build has no
   ZSTD.
 

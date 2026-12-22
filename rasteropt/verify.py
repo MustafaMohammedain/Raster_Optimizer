@@ -6,8 +6,11 @@ hand to GDAL and ``compare`` it with the file GDAL wrote, before that file
 replaces an existing output.  A failed check fails the file instead of
 silently delivering a raster that lost bands, georeferencing or NoData.
 """
+import array
 import logging
 import math
+
+from .common import CLASS_DTYPES, looks_like_classes
 
 gdal = None     # injected by rasteropt.worker
 
@@ -99,6 +102,43 @@ def alpha_check(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS, marked=True):
     except Exception:
         return True, "band {} could not be read".format(nb)
     return False, detail
+
+
+_CLASS_SCAN_MAX_PIXELS = 4_000_000
+
+
+def class_like(ds):
+    """True when ``ds`` is a single integer band that holds classes but has no palette
+    (``common.looks_like_classes``). Reads rows of whole blocks spread over the raster, at most about
+    4 million pixels; an image or DEM is recognised within the first rows. Unsure or unreadable: False,
+    so the raster is treated as data, as before."""
+    if ds.RasterCount != 1:
+        return False
+    b = ds.GetRasterBand(1)
+    code = CLASS_DTYPES.get(gdal.GetDataTypeName(b.DataType))
+    if code is None or b.GetColorTable() is not None or b.GetColorInterpretation() == gdal.GCI_PaletteIndex:
+        return False
+    w, h = ds.RasterXSize, ds.RasterYSize
+    bx, by = b.GetBlockSize()
+    step_x = max(1, min(w, max(bx, 256)))
+    step_y = max(1, min(h, max(min(by, 1024), 64), _CLASS_SCAN_MAX_PIXELS // step_x))
+    nx, ny = -(-w // step_x), -(-h // step_y)
+    cap = max(5, _CLASS_SCAN_MAX_PIXELS // (step_x * step_y))
+    blocks = ([(ix, iy) for iy in range(ny) for ix in range(nx)] if nx * ny <= cap
+              else _sample_blocks(nx, ny, cap))
+
+    def rows():
+        for ix, iy in blocks:
+            x, y = ix * step_x, iy * step_y
+            cols, count = min(step_x, w - x), min(step_y, h - y)
+            data = array.array(code, b.ReadRaster(x, y, cols, count))
+            for r in range(0, count, max(1, count // 64)):         # up to 64-127 rows of each block
+                yield data[r * cols:(r + 1) * cols]
+    try:
+        return looks_like_classes(rows())
+    except Exception as exc:
+        _log.debug('class check skipped: %s', exc)
+        return False
 
 
 def alpha_looks_like_data(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):

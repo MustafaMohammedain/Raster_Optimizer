@@ -23,6 +23,10 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   *Transparency* showed "ZSTD, lossless" for a raster that was then written as JPEG.
 - **Auto-route warns about NoData edges** when it picks JPEG for a raster with NoData, as the RGB Ortho
   preset does.
+- **Class maps without a palette keep their codes in the overviews.** Overview resampling *Auto* averaged
+  them, so 1.5-7.8% of the overview pixels of a land-cover map held codes that do not exist. One integer
+  band with at most 50 values in patches now gets nearest neighbour, also for a new pixel size. Images and
+  ordinary DEMs are averaged as before. In the app, the command line and both plugins.
 - **One preset is active at a time.** In Compress, Thematic and Max Archive lit up together, and both were
   named Max Archive. A preset picked in Optimize is now followed in Compress, and the other way round.
 - **Smaller Compress outputs without tiling:** strips are 64 rows high instead of GDAL's 8 KB (often one row).

@@ -163,8 +163,7 @@ ZSTD becomes DEFLATE when your GDAL build has no ZSTD. A 4th band counts as tran
 it is marked as alpha and holds nothing but 0 and 255; otherwise the raster stays lossless.
 
 The Lossy limit of 0.01 is meant for elevations in metres. On floating-point data with small values, such
-as reflectance or NDVI (0 to 1), 0.01 is a large error: choose Lossless for those. A class map without a
-palette looks like any other single band, so its overviews are averaged: use the Thematic preset for it.
+as reflectance or NDVI (0 to 1), 0.01 is a large error: choose Lossless for those.
 
 **Compression**, **Tiling & Overviews** and **Transforms** are rows that open on a click. A closed
 row shows its current setting, for example "512 px · overviews on". Rows stay open or closed as you
@@ -188,8 +187,10 @@ leave them.
 
 **Tiling & Overviews.**
 - Optimize always tiles. Choose the **tile size** (256 to 2048 px) and whether to **build
-  overview pyramids**, with their resampling. **Auto** uses nearest neighbour for palette and 1-bit
-  rasters, Lanczos for 8-bit RGB, and average otherwise.
+  overview pyramids**, with their resampling. **Auto** uses nearest neighbour for class maps, Lanczos for
+  8-bit RGB, and average otherwise. A class map is a raster with a palette, a 1-bit raster, or a single
+  integer band with at most 50 values in patches (land cover or a mask saved without its palette). For a
+  class map with more classes, or a very speckled one, use the Thematic preset.
 - In Compress, tiling and overviews are off by default. Turn on **internal tiling** and
   **overviews** in this row if you want them.
 

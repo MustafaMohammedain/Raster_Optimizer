@@ -70,7 +70,7 @@ python -m rasteropt --cli cog inputs... [options]
 | `--effort fast\|balanced\|max` | How hard DEFLATE, ZSTD, LERC_DEFLATE or LERC_ZSTD work. Default `balanced` |
 | `--blocksize 256\|512\|1024\|2048` | Tile size in pixels. Default `512` |
 | `--no-overviews` | Do not build overview levels |
-| `--resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC\|LANCZOS` | Overview resampling. `AUTO`: nearest neighbour for palette and 1-bit rasters, Lanczos for 8-bit RGB, average otherwise |
+| `--resampling AUTO\|AVERAGE\|NEAREST\|BILINEAR\|CUBIC\|LANCZOS` | Overview resampling. `AUTO`: nearest neighbour for class maps (a palette, 1-bit, or one integer band with few values in patches), Lanczos for 8-bit RGB, average otherwise |
 | `--mask-black` | Make every pure-black `(0, 0, 0)` pixel transparent (3-band 8-bit RGB only); removes black borders |
 | `--pixel-size SIZE` | Resample to this pixel size (GSD), in the units of the coordinate system |
 | `--pixel-resampling METHOD` | Resampling for `--pixel-size`: `AUTO`, `AVERAGE`, `BILINEAR`, `CUBIC`, `CUBICSPLINE`, `LANCZOS`, `NEAREST`, `MODE` |

@@ -427,6 +427,7 @@ def _inspect_raster(path):
         nbits_md = (rb1.GetMetadata('IMAGE_STRUCTURE') or {}).get('NBITS')
         info['nbits'] = int(nbits_md) if (nbits_md and str(nbits_md).isdigit()) else None
         info['nodata'] = bands[0]['nodata']
+        info['class_like'] = info['nbits'] != 1 and verify.class_like(ds)
 
     # ── general GIS health / sanity diagnostics (independent of COG) ──────────
     gis_notes = []

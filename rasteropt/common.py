@@ -19,8 +19,10 @@ Protocol lines written by a worker on stdout (one per line)::
 """
 import ctypes
 import fnmatch
+import itertools
 import json
 import logging
+import operator
 import os
 import sys
 import time
@@ -166,14 +168,39 @@ def lossless_lerc_swap(compress, max_z_error, dtype_name, zstd_ok=True, keep_ler
     return "ZSTD" if zstd_ok else "DEFLATE"
 
 
-def auto_overview_resampling(dtype_name, band_count, has_color_table=False, nbits=None):
-    """Overview resampling for AUTO: NEAREST keeps palette / 1-bit classes; LANCZOS for 8-bit RGB(A)
-    photos; AVERAGE for everything else (elevation, multispectral, scientific data).
+CLASS_DTYPES = {"Byte": "B", "Int8": "b", "UInt16": "H", "Int16": "h", "UInt32": "I", "Int32": "i"}
+CLASS_MAX_VALUES = 50           # CORINE Land Cover, a detailed legend, has 44 classes
+CLASS_MAX_CHANGES = 0.45        # share of side-by-side pixels that differ
+
+
+def looks_like_classes(windows):
+    """Is a single integer band a class map (land cover, water mask) without a palette?
+
+    ``windows`` yields rows of pixels (``bytes`` or ``array``) sampled over the raster. A class map
+    has few distinct values, in patches. Measured on 1-band rasters: land cover, water and raw
+    (speckled) k-means classifications had 2-12 values and 0-42% of neighbours that differ; images had
+    229-256 values, and one squeezed to 31 grey levels 54%. An integer DEM of very flat ground (under
+    50 steps) also passes; its overviews then hold real pixels instead of averages (error 0.26 instead
+    of 0.18 m on an 11 m range), while averaging a class map writes codes that do not exist."""
+    values, pairs, changed = set(), 0, 0
+    for row in windows:
+        values.update(row)
+        if len(values) > CLASS_MAX_VALUES:
+            return False                # images and most DEMs stop here, in the first rows
+        pairs += len(row) - 1
+        changed += sum(map(operator.ne, row, itertools.islice(row, 1, None)))
+    return bool(values) and changed <= CLASS_MAX_CHANGES * max(1, pairs)
+
+
+def auto_overview_resampling(dtype_name, band_count, has_color_table=False, nbits=None, class_like=False):
+    """Overview resampling for AUTO: NEAREST keeps palette / 1-bit classes, and those of a class map
+    without a palette (``class_like``, see ``looks_like_classes``); LANCZOS for 8-bit RGB(A) photos;
+    AVERAGE for everything else (elevation, multispectral, scientific data).
 
     Measured on a 5 cm drone ortho (JPEG q80 COG): against AVERAGE, LANCZOS levels were 15-16%
     sharper (mean edge strength) with the same brightness and colour, +1.7% contrast, +1.6% size
     and about 40% longer to build; NEAREST was sharper still but grainy (shimmer / moire)."""
-    if has_color_table or nbits == 1:
+    if has_color_table or nbits == 1 or class_like:
         return "NEAREST"
     if dtype_name == "Byte" and band_count in (3, 4):
         return "LANCZOS"

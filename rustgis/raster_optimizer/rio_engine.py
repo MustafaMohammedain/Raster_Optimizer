@@ -66,6 +66,8 @@ from rasteropt.common import (  # noqa: E402
     fmt_bytes,
     fmt_time,
     gather_inputs,
+    CLASS_DTYPES,
+    looks_like_classes,
     lossless_lerc_swap,
     route_codec,
 )
@@ -301,12 +303,31 @@ def _resolve_pixel_resampling(mode: str, ovr_res: str) -> str:
     return m if m in _RESAMPLING_MAP else ovr_res
 
 
+def _class_like(path: str) -> bool:
+    """A single integer band that holds classes but has no palette: same rule as rasteropt.verify.class_like."""
+    try:
+        with rasterio.open(path) as ds:
+            if ds.count != 1 or _gdal_dtype(ds.dtypes[0]) not in CLASS_DTYPES:
+                return False
+            windows = [w for _, w in ds.block_windows(1)]
+            step = max(1, len(windows) * int(windows[0].width * windows[0].height) // 4_000_000)
+
+            def rows():
+                for w in windows[::step]:
+                    data = ds.read(1, window=w)
+                    for r in range(0, data.shape[0], max(1, data.shape[0] // 64)):
+                        yield data[r].tolist()
+            return looks_like_classes(rows())
+    except Exception:
+        return False
+
+
 def _resolve_ovr_resampling(mode: str, has_ct: bool, nbits: int | None, dtype_name: str,
-                            band_count: int | None = None) -> str:
+                            band_count: int | None = None, class_like: bool = False) -> str:
     m = str(mode or "AUTO").upper()
     if m in ("AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"):
         return m
-    if has_ct or nbits == 1:
+    if has_ct or nbits == 1 or class_like:
         return "NEAREST"
     return "LANCZOS" if (dtype_name in ("uint8", "Byte") and band_count in (3, 4)) else "AVERAGE"
 
@@ -1033,7 +1054,8 @@ def optimize_one_cog(
 
     bs = int(blocksize) if int(blocksize) in BLOCK_SIZES else 512
     eff_key = effort if effort in ("fast", "balanced", "max") else "balanced"
-    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name, eff_bands)
+    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name, eff_bands,
+                                      class_like=not has_ct and nbits != 1 and _class_like(src_path))
 
     cog_opts: dict[str, Any] = {
         "driver": "COG",
@@ -1350,7 +1372,8 @@ def compress_one_geotiff(
                 rshutil.copy(src_path, tmp_path, **co)
 
             if overviews:
-                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name, expected["bands"])
+                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name, expected["bands"],
+                                                       class_like=not has_ct and nbits != 1 and _class_like(src_path))
                 levels = _auto_overview_levels(expected["width"], expected["height"], bs)
                 if levels:
                     if progress:
