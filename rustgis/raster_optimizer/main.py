@@ -92,6 +92,15 @@ def _as_bool(raw: Any, default: bool = False) -> bool:
     return bool(raw)
 
 
+def _clip_options(req: Request) -> dict[str, Any]:
+    """The clip settings of a request, as optimize_one_cog takes them."""
+    get = req.params.get
+    return dict(clip_path=_as_text(get("clip_path")), clip_layer=_as_text(get("clip_layer")),
+                clip_where=_as_text(get("clip_where")), clip_mode=_as_text(get("clip_mode"), "auto"),
+                clip_nodata=_as_text(get("clip_nodata")), clip_crop=_as_bool(get("clip_crop"), True),
+                clip_all_touched=_as_bool(get("clip_all_touched"), False))
+
+
 def _record_last_output(path: str) -> None:
     payload = {
         "path": str(Path(path).resolve()),
@@ -384,10 +393,12 @@ def _tool_optimize_cog(req: Request) -> ToolOutput:
         overviews=_as_bool(req.params.get("overviews"), True),
         resampling=_as_text(req.params.get("resampling"), "AUTO"),
         mask_black=_as_bool(req.params.get("mask_black"), False),
+        **_clip_options(req),
         pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
         pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
         sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+        nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         progress=host.progress,
     )
     _record_last_output(res["output"])
@@ -463,10 +474,12 @@ def _tool_optimize_folder(req: Request) -> ToolOutput:
                 overviews=_as_bool(req.params.get("overviews"), True),
                 resampling=_as_text(req.params.get("resampling"), "AUTO"),
                 mask_black=_as_bool(req.params.get("mask_black"), False),
+                **_clip_options(req),
                 pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
                 pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
                 sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+                nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
             )
             done += 1
             last_out = res["output"]
@@ -527,6 +540,7 @@ def _tool_compress_geotiff(req: Request) -> ToolOutput:
         keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
         sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+        nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         progress=host.progress,
     )
     if res["status"] == "SKIPPED_LARGER":
@@ -611,6 +625,7 @@ def _tool_compress_folder(req: Request) -> ToolOutput:
                 keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
                 sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+                nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
             )
             if res["status"] == "SKIPPED_LARGER":
                 skipped += 1
@@ -707,10 +722,12 @@ def _cmd_optimize_active_cog(req: Request) -> dict[str, Any]:
             overviews=_as_bool(req.params.get("overviews"), True),
             resampling=_as_text(req.params.get("resampling"), "AUTO"),
             mask_black=_as_bool(req.params.get("mask_black"), False),
+            **_clip_options(req),
             pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
             pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
             sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+            nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         )
         resolved = Path(res["output"]).resolve()
         _record_last_output(str(resolved))
@@ -790,6 +807,7 @@ def _cmd_compress_active(req: Request) -> dict[str, Any]:
             keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
             sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+            nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         )
         if res["status"] == "SKIPPED_LARGER":
             msg = f"Kept Original: {layer_name}\n" + "\n".join(f"  - {n}" for n in res["notes"])

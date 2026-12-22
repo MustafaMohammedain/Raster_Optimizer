@@ -41,7 +41,7 @@ jobs:
           activate-environment: rasteropt
 
       - name: Install GDAL, rasterio and pytest
-        run: conda install -y gdal numpy rasterio pytest
+        run: conda install -y gdal numpy rasterio pyogrio pytest
 
       - name: Show versions
         run: |

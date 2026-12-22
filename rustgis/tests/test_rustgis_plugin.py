@@ -1059,6 +1059,56 @@ def test_lerc_refuses_what_it_cannot_store_and_empty_files_are_noticed(tmp_path,
     assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
 
 
+def test_exact_nodata_edges(tmp_path):
+    size = 512
+    y, x = np.mgrid[0:size, 0:size]
+    hole = np.hypot(x - size / 2, y - size / 2) > size * 0.4
+    rng = np.random.default_rng(4)
+    rgb = np.where(hole, 0, (120 + 40 * np.sin(x / 9) + rng.normal(0, 12, (3, size, size))).clip(1, 254)).astype("uint8")
+    rgb[2, 250:260, 200:300] = 0                                # blue is 0 in valid pixels: they must stay visible
+    src = tmp_path / "rgb.tif"
+    with rasterio.open(src, "w", driver="GTiff", width=size, height=size, count=3, dtype="uint8", nodata=0,
+                       crs=CRS.from_epsg(32640), transform=Affine(1, 0, 600000, 0, -1, 2600000)) as dst:
+        dst.write(rgb)
+    for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+        for codec in ("AUTO", "JPEG", "WEBP"):
+            for exact in (False, True):
+                res = write(str(src), str(tmp_path / "out.tif"), codec=codec, nodata_mask=exact)
+                with rasterio.open(res["output"]) as ds:
+                    masked = ds.dataset_mask() == 0 if exact else (ds.read() == 0).all(axis=0)
+                    assert ds.nodata is None if exact else ds.nodata == 0
+                assert res["input"] == str(src)
+                assert (masked != hole).sum() == 0 if exact else (masked != hole).sum() > 0, (write.__name__, codec)
+    res = rio_engine.optimize_one_cog(str(src), str(tmp_path / "out.tif"), codec="ZSTD", nodata_mask=True)
+    with rasterio.open(res["output"]) as ds:
+        assert ds.nodata == 0 and np.array_equal(ds.read(), rgb)              # lossless: nothing to convert
+
+
+def test_clip_reaches_the_tools(tmp_path, monkeypatch):
+    pytest.importorskip("pyogrio")
+    src = _make_dem(tmp_path / "dem.tif", size=256)
+    with rasterio.open(src) as ds:
+        t, crs = ds.transform, ds.crs
+    corners = [t * p for p in ((40, 50), (40, 200), (210, 200), (210, 50), (40, 50))]
+    site = tmp_path / "site.geojson"
+    site.write_text(json.dumps({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": crs.to_string()}},
+                                "features": [{"type": "Feature", "properties": {"n": 1},
+                                              "geometry": {"type": "Polygon", "coordinates": [corners]}}]}), encoding="utf-8")
+    from vector_clip import clip_raster
+    out = tmp_path / "clipped.tif"
+    notes = clip_raster(str(src), str(out), clip_path=str(site))
+    with rasterio.open(out) as ds, rasterio.open(src) as full:
+        assert ds.shape == (150, 170) and "Clipped to 1 polygon" in notes[0]
+        assert np.array_equal(ds.read(1), full.read(1)[50:200, 40:210])
+    monkeypatch.setattr(plugin_main, "_STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(sdk.host, "transport", _MockTransport())
+    plugin_main.handle(sdk.Request({"kind": "tool", "id": "optimize-cog", "params": {
+        "input": str(src), "codec": "ZSTD", "clip_path": str(site), "clip_crop": False, "clip_nodata": "-500",
+        "out_dir": str(tmp_path / "tool")}}))
+    with rasterio.open(tmp_path / "tool" / "dem_COG.tif") as ds:
+        assert ds.shape == (256, 256) and ds.nodata == -500 and ds.read(1)[0, 0] == -500
+
+
 def test_max_error_follows_the_height_unit(tmp_path):
     rng = np.random.default_rng(3)
     y, x = np.mgrid[0:256, 0:256]

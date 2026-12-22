@@ -523,6 +523,88 @@ def _lossless_when_nodata_moves(write: Callable[..., dict[str, Any]]) -> Callabl
     return run
 
 
+def _clip_first(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Clip the raster to a temporary file first when ``clip_path`` is given, then write that file."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, *, clip_path: str = "", clip_layer: str = "", clip_where: str = "",
+            clip_mode: str = "auto", clip_nodata: str = "", clip_crop: bool = True, clip_all_touched: bool = False,
+            **options: Any) -> dict[str, Any]:
+        if not str(clip_path or "").strip():
+            return write(src_path, out_path, **options)
+        if _paths_refer_to_same_file(src_path, out_path):
+            raise OptimizerError("Output would overwrite the source file — choose a different output path.")
+        from vector_clip import ClipError, clip_raster
+        t0 = time.perf_counter()
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        stage_dir = tempfile.mkdtemp(prefix=".ro_clip_", dir=os.path.dirname(os.path.abspath(out_path)))
+        try:
+            clipped = os.path.join(stage_dir, os.path.basename(src_path) + ".tif")
+            if options.get("progress"):
+                options["progress"](f"Clipping {os.path.basename(src_path)}...")
+            with rasterio.Env(GDAL_PAM_ENABLED="NO"):
+                notes = clip_raster(src_path, clipped, clip_path=clip_path, layer=clip_layer, where=clip_where,
+                                    mode=str(clip_mode or "auto").lower(), nodata=clip_nodata, crop=clip_crop,
+                                    all_touched=clip_all_touched, codec=str(options.get("codec") or "AUTO").upper())
+            result = write(clipped, out_path, **options)
+        except ClipError as exc:
+            raise OptimizerError(str(exc)) from exc
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        result.update(input=src_path, elapsed_s=time.perf_counter() - t0, notes=notes + result.get("notes", []),
+                      **compute_savings(file_size_bytes(src_path), result["final_bytes"]))
+        return result
+    return run
+
+
+def _exact_nodata_edges(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """With ``nodata_mask``: before JPEG or WebP, turn NoData into an on/off mask (rule of the GDAL engine,
+    verify.nodata_as_mask). A pixel is masked when every band holds its NoData value."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, *, nodata_mask: bool = False, **options: Any) -> dict[str, Any]:
+        if not nodata_mask:
+            return write(src_path, out_path, **options)
+        codec = str(options.get("codec") or "AUTO").upper()
+        with rasterio.open(src_path) as src:
+            image = src.dtypes[0] == "uint8" and not _has_colormap(src) and _band_nbits(src) != 1
+            lossy = codec in ("JPEG", "WEBP") or (codec == "AUTO" and src.count == 3)
+            convert = (image and lossy and None not in src.nodatavals and not _has_per_dataset_mask(src)
+                       and ColorInterp.alpha not in src.colorinterp)
+        if not convert:
+            return write(src_path, out_path, **options)
+        t0 = time.perf_counter()
+        stage_dir = tempfile.mkdtemp(prefix="ro_stage_")
+        try:
+            staged = os.path.join(stage_dir, os.path.basename(src_path) + ".tif")
+            with rasterio.Env(GDAL_PAM_ENABLED="NO", GDAL_TIFF_INTERNAL_MASK="YES"), rasterio.open(src_path) as src:
+                profile = dict(driver="GTiff", width=src.width, height=src.height, count=src.count, dtype="uint8",
+                               crs=src.crs, transform=src.transform, tiled=True, blockxsize=512, blockysize=512,
+                               compress="DEFLATE", zlevel=1, BIGTIFF="IF_SAFER")
+                if src.count == 4:
+                    profile["ALPHA"] = "NO"
+                with rasterio.open(staged, "w", **profile) as dst:
+                    dst.colorinterp = src.colorinterp
+                    dst.update_tags(**src.tags())
+                    for _, w in dst.block_windows(1):
+                        data = src.read(window=w)
+                        dst.write(data, window=w)
+                        hidden = np.all([data[i] == nd for i, nd in enumerate(src.nodatavals)], axis=0)
+                        dst.write_mask(np.where(hidden, 0, 255).astype(np.uint8), window=w)
+                nodata = src.nodata
+            result = write(staged, out_path, **options)
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        with rasterio.open(result["output"]) as out:
+            if not _has_per_dataset_mask(out):
+                os.remove(result["output"])
+                raise OptimizerError("Output check failed: the NoData mask is missing. The output was not saved.")
+        result.update(input=src_path, elapsed_s=time.perf_counter() - t0,
+                      notes=[f"NoData {nodata:g} is stored as an exact on/off mask instead of a pixel value.",
+                             *result.get("notes", [])],
+                      **compute_savings(file_size_bytes(src_path), result["final_bytes"]))
+        return result
+    return run
+
+
 def _remove_tmp_sidecars(tmp_path: str) -> None:
     for ext in ("", ".ovr", ".ovr.tmp", ".msk", ".msk.ovr.tmp", ".aux.xml"):
         p = tmp_path + ext
@@ -997,6 +1079,8 @@ def _stage_preprocessed_source(
 
 # --------------------------------------------------------------------------- Optimize (COG)
 
+@_clip_first
+@_exact_nodata_edges
 @_lossless_when_nodata_moves
 def optimize_one_cog(
     src_path: str,
@@ -1227,6 +1311,7 @@ def optimize_one_cog(
 
 # --------------------------------------------------------------------------- Compress (GeoTIFF)
 
+@_exact_nodata_edges
 @_lossless_when_nodata_moves
 def compress_one_geotiff(
     src_path: str,

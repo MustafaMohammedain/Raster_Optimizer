@@ -85,11 +85,12 @@ class TestEnginesAgree(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(getattr(cls, "tmp", ""), ignore_errors=True)
 
-    def _gdal_engine(self, src):
+    def _gdal_engine(self, src, **settings):
         out_dir = os.path.join(self.tmp, "gdal_%d" % time.time_ns())
         os.mkdir(out_dir)
         cfg = dict(mode="cog", input_files=[src], output_folder=out_dir, if_exists="overwrite", auto_route=True,
                    effort="balanced", blocksize=512, overviews=True, jpeg_quality=80, output_suffix="_G")
+        cfg.update(settings)
         p = os.path.join(self.tmp, "cfg_%d.json" % time.time_ns())
         with open(p, "w", encoding="utf-8") as fh:
             json.dump(cfg, fh)
@@ -99,6 +100,72 @@ class TestEnginesAgree(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(len(rows), 1, res.stdout)
         return rows[0], os.path.join(out_dir, os.path.basename(src)[:-4] + "_G.tif")
+
+    def _clip_layer(self):
+        """Two features in degrees, on a raster in UTM: a square with a hole plus an island, and a far-off one."""
+        from rasterio.warp import transform
+        def ring(*xy):
+            lon, lat = transform("EPSG:32610", "EPSG:4326", [500000 + x for x, _ in xy], [4200000 - y for _, y in xy])
+            return [list(p) for p in zip(lon, lat)]
+        def box(a, b, c, d):
+            return ring((a, b), (a, d), (c, d), (c, b), (a, b))
+        site = [[box(200.3, 150.2, 720.4, 640.7), box(300.1, 300.2, 420.6, 400.3)],
+                [ring((800.2, 700.3), (780.5, 900.1), (950.7, 860.4), (800.2, 700.3))]]
+        path = os.path.join(self.tmp, "clip.geojson")
+        features = [dict(type="Feature", properties=dict(name=n), geometry=dict(type="MultiPolygon", coordinates=g))
+                    for n, g in (("site", site), ("other", [[box(10.2, 10.3, 60.1, 90.4)]]))]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(dict(type="FeatureCollection", features=features), fh)
+        return path
+
+    def test_clip(self):
+        try:
+            import pyogrio  # noqa: F401
+        except ImportError:
+            self.skipTest("pyogrio is not installed")
+        clip = self._clip_layer()
+        for name, kw in (("dem", {}), ("dem", dict(clip_nodata="-32768")), ("dem", dict(clip_where="name = 'site'")),
+                         ("dem", dict(clip_crop=False)), ("dem", dict(clip_all_touched=True)), ("palette", {}),
+                         ("rgb", {}), ("rgba", {}), ("rgb", dict(clip_mode="nodata"))):
+            with self.subTest(name=name, **kw):
+                row, g_out = self._gdal_engine(self.cases[name], auto_route=False, compression="DEFLATE", clip_enabled=True,
+                                               clip_path=clip, **kw)
+                self.assertEqual(row["status"], "OK", row)
+                r_out = os.path.join(self.tmp, "clip_rio.tif")
+                res = rio_engine.optimize_one_cog(self.cases[name], r_out, codec="DEFLATE", clip_path=clip, **kw)
+                self.assertEqual((res["status"], res["input"]), ("OK", self.cases[name]))
+                self.assertIn("Clipped to", res["notes"][0])
+                with rasterio.open(g_out) as g, rasterio.open(r_out) as r:
+                    self.assertEqual((g.shape, g.count, g.nodata, g.dtypes), (r.shape, r.count, r.nodata, r.dtypes))
+                    self.assertTrue(g.transform.almost_equals(r.transform, 1e-6))
+                    self.assertEqual(g.colorinterp, r.colorinterp)
+                    a, b, ma, mb = g.read(), r.read(), g.dataset_mask(), r.dataset_mask()
+                # only pixels whose centre lies on the clip line (to rounding) may go either way
+                self.assertLess(np.count_nonzero(ma != mb), 0.0002 * ma.size)
+                both = (ma > 0) & (mb > 0)
+                self.assertGreater(both.sum(), 1000)
+                self.assertTrue(np.array_equal(a[:, both], b[:, both]))
+        self.assertFalse([f for f in os.listdir(self.tmp) if f.startswith(".ro_clip_")])
+
+    def test_clip_says_what_is_wrong(self):
+        try:
+            import pyogrio  # noqa: F401
+        except ImportError:
+            self.skipTest("pyogrio is not installed")
+        clip, out = self._clip_layer(), os.path.join(self.tmp, "clip_bad.tif")
+        line = os.path.join(self.tmp, "line.geojson")
+        with open(line, "w", encoding="utf-8") as fh:
+            json.dump(dict(type="Feature", properties={}, geometry=dict(type="LineString", coordinates=[[0, 0], [1, 1]])), fh)
+        far = os.path.join(self.tmp, "far.geojson")
+        with open(far, "w", encoding="utf-8") as fh:
+            json.dump(dict(type="Feature", properties={}, geometry=dict(type="Polygon", coordinates=[[[0, 0], [0, 1], [1, 1], [0, 0]]])), fh)
+        for kw, message in ((dict(clip_path=os.path.join(self.tmp, "none.gpkg")), "not found"),
+                            (dict(clip_path=clip, clip_layer="x"), "not found"), (dict(clip_path=line), "No polygon"),
+                            (dict(clip_path=clip, clip_where="name = 'nobody'"), "matching the filter"),
+                            (dict(clip_path=far), "do not overlap"), (dict(clip_path=clip, clip_nodata="abc"), "Invalid NoData")):
+            with self.assertRaisesRegex(rio_engine.OptimizerError, message):
+                rio_engine.optimize_one_cog(self.cases["dem"], out, codec="DEFLATE", **kw)
+            self.assertFalse(os.path.exists(out))
 
     def _rasterio_engine(self, src):
         out = os.path.join(self.tmp, "rio_" + os.path.basename(src))
