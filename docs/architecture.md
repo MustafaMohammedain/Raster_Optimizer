@@ -78,7 +78,9 @@ and Mambaforge environments. Each candidate is probed in its own process.
 The probe reports the GDAL version, whether the COG and GTiff drivers exist, and which codecs the
 GTiff and COG drivers can write (ZSTD, WebP, LERC), and writes one small georeferenced COG in memory. A
 candidate counts as usable when GDAL imports, the GTiff driver is present and that write test passes (it
-fails, for example, when `PROJ_LIB` points to another program's PROJ database). The GDAL dialog can also
+fails, for example, when the PROJ database is missing). If it fails while `PROJ_LIB`, `PROJ_DATA`, `GDAL_DATA` or
+`GDAL_DRIVER_PATH` is set, perhaps by another program, the probe runs again without them; if that works, the
+environment is used that way, for the conversions too. The GDAL dialog can also
 add a `python.exe` by hand, or install a pre-built GDAL wheel.
 
 `engine_rank()` orders usable environments: the COG driver, a normal release rather than a development

@@ -84,6 +84,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   and the Windows download keeps the GDAL it was tested with.
 - **Each environment must pass a write test.** One with a missing PROJ database used to count as usable, and
   then every Optimize run failed.
+- **A `PROJ_LIB` set by another program no longer gets in the way.** When the write test fails because of it, the
+  GDAL is used with its own PROJ and GDAL data.
 
 ## 1.2.0 — 2026-12-20
 

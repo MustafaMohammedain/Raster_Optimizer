@@ -127,6 +127,39 @@ class TestProbeWriteTest(unittest.TestCase):
         self.assertFalse(engine.candidate_ok({"info": info}))
         self.assertIn("write test failed", info["self_test_error"])
 
+    @unittest.skipIf(os.name == "nt", "the stand-in is a shell script; the Windows smoke test covers the real wheel")
+    def test_another_programs_proj_lib_does_not_hide_a_working_gdal(self):
+        """The Windows wheel uses its own PROJ database only when PROJ_LIB is not set at all. With a wrong
+        or an empty PROJ_LIB the GDAL is still found, and conversions run without that variable."""
+        eng = engine.find_best_engine()
+        if not eng:
+            self.skipTest("no GDAL environment")
+        env = dict(eng.get("env") or os.environ)
+        found = subprocess.run([eng["python"], "-c", "from osgeo import osr; print(osr.GetPROJSearchPaths()[-1])"],
+                               capture_output=True, text=True, env=env, timeout=90).stdout.strip()
+        proj = next((p for p in (found, os.path.join(os.path.dirname(os.path.dirname(eng["python"])), "share", "proj"))
+                     if os.path.isfile(os.path.join(p, "proj.db"))), None)
+        if not proj:
+            self.skipTest("the PROJ database of this GDAL was not found")
+        with tempfile.TemporaryDirectory() as tmp:
+            python = os.path.join(tmp, "python")
+            with open(python, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\nif [ -z "${PROJ_LIB+set}" ]; then PROJ_LIB="%s"; else PROJ_LIB="${PROJ_LIB:-/nowhere}"; fi\n'
+                         'export PROJ_LIB; PROJ_DATA="$PROJ_LIB"; export PROJ_DATA\nexec "%s" "$@"\n' % (proj, eng["python"]))
+            os.chmod(python, 0o755)
+            for value in (tmp, ""):
+                with self.subTest(PROJ_LIB=value), mock.patch.dict(os.environ, PROJ_LIB=value):
+                    os.environ.pop("CONDA_PREFIX", None)
+                    raw = subprocess.run([python, "-c", engine.PROBE_CODE], capture_output=True, timeout=90)
+                    self.assertIs(engine._parse_probe_stdout(raw.stdout.decode("utf-8", "replace"))["self_test"], False)
+                    c = engine.probe_candidate(dict(python=python, kind="python"))
+                    self.assertTrue(engine.candidate_ok(c), c["info"])
+                    self.assertNotIn("PROJ_LIB", engine.worker_cmd(c, "--worker", "x")[1])
+
+    def test_a_good_environment_is_left_alone(self):
+        self.assertIsNone(engine.own_data_env({"PATH": "x"}))
+        self.assertEqual(engine.own_data_env({"PATH": "x", "PROJ_LIB": ""}), {"PATH": "x"})
+
 
 if __name__ == "__main__":
     unittest.main()

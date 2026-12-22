@@ -76,8 +76,30 @@ if made:
 from rasteropt import engine  # noqa: E402
 eng = engine.find_best_engine()
 picked = (eng or {}).get("python", "")
-check("app picks the bundled GDAL engine", bool(picked) and inside(picked), picked)
+check("app picks the bundled GDAL engine", bool(picked) and inside(picked),
+      picked or engine.probe_candidate(dict(python=sys.executable, kind="python"))["info"])
 
+# A PC where another program has set PROJ_LIB: the bundled GDAL still works, on a raster with a coordinate system
+from osgeo import osr  # noqa: E402
+srs = osr.SpatialReference()
+srs.ImportFromEPSG(32640)
+src = os.path.join(tmp, "utm.tif")
+ds = gdal.GetDriverByName("GTiff").Create(src, 512, 512, 1, gdal.GDT_Float32)
+ds.SetGeoTransform((500000, 1, 0, 2600000, 0, -1))
+ds.SetProjection(srs.ExportToWkt())
+ds.GetRasterBand(1).Fill(42.5)
+ds = None
+for label, value in (("wrong", tmp), ("empty", "")):
+    out = os.path.join(tmp, "out_" + label)
+    r = subprocess.run([sys.executable, "-m", "rasteropt", "--cli", "cog", src, "-o", out, "-c", "ZSTD"],
+                       capture_output=True, text=True, timeout=300, cwd=tmp,
+                       env=dict(os.environ, PROJ_LIB=value, PROJ_DATA=value, GDAL_DATA=value))
+    made = os.listdir(out) if os.path.isdir(out) else []
+    o = gdal.Open(os.path.join(out, made[0])) if made else None
+    check("conversion with a PROJ_LIB that is " + label,
+          r.returncode == 0 and o is not None and o.GetSpatialRef() is not None and o.GetSpatialRef().GetAuthorityCode(None) == "32640",
+          "" if r.returncode == 0 else (r.stdout + r.stderr)[-400:])
+    o = None
 
 
 def start_up(home):

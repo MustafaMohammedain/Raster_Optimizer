@@ -330,6 +330,17 @@ def _parse_probe_stdout(out):
     return None
 
 
+DATA_VARS = ("GDAL_DATA", "GDAL_DRIVER_PATH", "PROJ_DATA", "PROJ_LIB")
+
+
+def own_data_env(env=None):
+    """``env`` (default: this process's) without the variables that say where GDAL and PROJ keep their
+    data, so that a GDAL falls back to its own; None when none of them is set."""
+    env = dict(os.environ if env is None else env)
+    dropped = [env.pop(k) for k in DATA_VARS if k in env]
+    return env if dropped else None
+
+
 def probe_candidate(cand):
     """Probe a Python interpreter for GDAL & GTiff compression capabilities."""
     cand = dict(cand)
@@ -381,16 +392,26 @@ def probe_candidate(cand):
             return cand
 
         env = conda_env(cand["root"]) if cand.get("kind") == "conda" else None
-        res = subprocess.run(
-            [cand["python"], probe_file],
-            capture_output=True,
-            timeout=90,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            creationflags=CREATE_NO_WINDOW,
-        )
-        out = res.stdout.decode("utf-8", "replace")
-        info = _parse_probe_stdout(out)
+
+        def run(env):
+            res = subprocess.run(
+                [cand["python"], probe_file],
+                capture_output=True,
+                timeout=90,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            out = res.stdout.decode("utf-8", "replace")
+            return res, out, _parse_probe_stdout(out)
+
+        res, out, info = run(env)
+        if info and info.get("self_test") is False and env is None:
+            # Another program's PROJ_LIB or GDAL_DATA, or an empty one: try with this GDAL's own data
+            own = own_data_env()
+            again = run(own)[2] if own else None
+            if again and candidate_ok({"info": again}):
+                env, info = own, again
         if info:
             info.pop("env", None)
             cand["env"] = env
