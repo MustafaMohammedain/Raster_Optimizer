@@ -1,0 +1,269 @@
+"""The interface in a real browser: what a person sees must be what gets written.
+
+Starts the app's own server, opens it in headless Chromium, clicks through the workspaces and reads the
+written files back with GDAL. Needs a GDAL environment (found as the app finds it) and Playwright:
+
+    pip install playwright
+    playwright install chromium
+    pytest tests/browser
+
+Skipped when either is missing. RASTEROPT_SCREENSHOTS=folder also saves a picture of each step.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT))
+from rasteropt import common, engine  # noqa: E402
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+READ = r"""
+import json, sys
+from osgeo import gdal
+gdal.UseExceptions()
+out = {}
+for p in sys.argv[1:]:
+    ds = gdal.Open(p)
+    b, ims = ds.GetRasterBand(1), ds.GetMetadata('IMAGE_STRUCTURE')
+    out[p] = dict(codec=ims.get('COMPRESSION', 'NONE').replace('YCbCr ', ''), layout=ims.get('LAYOUT'), nodata=b.GetNoDataValue(),
+                  max_error=float(ims.get('MAX_Z_ERROR') or 0), block=b.GetBlockSize(), overviews=b.GetOverviewCount(),
+                  mask=bool(b.GetMaskFlags() & gdal.GMF_PER_DATASET))
+print(json.dumps(out))
+"""
+
+
+@unittest.skipIf(sync_playwright is None, "Playwright is not installed")
+class TestInterface(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.eng = engine.find_best_engine()
+        if not cls.eng or not cls.eng["info"].get("cog_lerc_deflate"):
+            raise unittest.SkipTest("no GDAL with LERC")
+        cls.tmp = tempfile.mkdtemp(prefix="ro_browser_")
+        subprocess.run([cls.eng["python"], str(Path(__file__).parent / "make_rasters.py"), cls.tmp], check=True,
+                       env=cls.eng.get("env"), timeout=300)
+        home = os.path.join(cls.tmp, "home")                 # settings and logs of this test only
+        os.makedirs(home)
+        env = dict(os.environ, HOME=home, APPDATA=home, XDG_CONFIG_HOME=home)
+        cls.app = subprocess.Popen([sys.executable, "-u", "-m", "rasteropt", "--no-browser", "--port", "0"], cwd=ROOT, env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+        cls.addClassCleanup(cls._stop)
+        url = None
+        for line in cls.app.stdout:
+            found = re.search(r"http://127\S+t=\S+", line)
+            if found:
+                url = found.group(0)
+                break
+        if not url:
+            raise AssertionError("the app did not start")
+        cls.play = sync_playwright().start()
+        cls.addClassCleanup(cls.play.stop)
+        try:
+            cls.browser = cls.play.chromium.launch()
+        except Exception as exc:
+            raise unittest.SkipTest("Chromium is not installed: {}".format(str(exc).splitlines()[0]))
+        cls.addClassCleanup(cls.browser.close)
+        cls.url = url
+
+    @classmethod
+    def _stop(cls):
+        cls.app.terminate()
+        cls.app.wait(20)
+        cls.app.stdout.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.page = self.browser.new_page(viewport=dict(width=1400, height=950))
+        self.addCleanup(self.page.close)
+        self.errors = []
+        self.page.on("pageerror", lambda e: self.errors.append(str(e)))
+        self.page.goto(self.url)
+        self.page.wait_for_function("S.engine && S.queueRestored", timeout=120000)
+        self.js("""() => { S.files = []; S.fileOwn = {}; S.form = { ...DEFAULT_FORM }; switchMode('cog');
+                           syncFormToDom(); renderQueue(); }""")
+
+    def tearDown(self):
+        shots = os.environ.get("RASTEROPT_SCREENSHOTS")
+        if shots:
+            os.makedirs(shots, exist_ok=True)
+            self.page.screenshot(path=os.path.join(shots, self.id().rpartition(".")[2] + ".png"))
+        self.assertEqual(self.errors, [], "errors in the page")
+
+    # ── helpers ───────────────────────────────────────────────────────────────
+    def js(self, code, arg=None):
+        return self.page.evaluate(code, arg)
+
+    def add(self, *names):
+        paths = [os.path.join(self.tmp, n + ".tif") for n in names]
+        self.js("p => addPaths(p)", paths)
+        self.page.wait_for_function("n => S.files.filter(x => S.finfo[fkey(x.path)]).length >= n", arg=len(names), timeout=120000)
+
+    def plan(self):
+        """{raster: codec shown in the Output plan column}"""
+        return self.js("""() => Object.fromEntries([...document.querySelectorAll('#fileList .qrow')].map(r =>
+            [r.querySelector('.q-plan .codec')?.closest('.qrow').textContent.match(/([\\w]+)\\.tif/)[1],
+             r.querySelector('.q-plan .codec').textContent]))""")
+
+    def run_batch(self):
+        """Press the run button, wait for the end. Returns ({raster: status}, {raster: what the file holds})."""
+        out = tempfile.mkdtemp(dir=self.tmp)
+        self.js("o => { S.form.output_folder = o; S.form.if_exists = 'overwrite'; syncFormToDom(); renderRunState(); }", out)
+        before = self.js("() => S.job?.log_file || S.job?.started || ''")
+        self.page.click("#btnRun")
+        self.page.wait_for_function(
+            "p => S.job && (S.job.log_file || S.job.started || '') !== p && !jobActive() && !S.runPlan.length",
+            arg=before, timeout=180000)
+        time.sleep(0.3)
+        rows = self.js("() => S.job.results")
+        self.js("() => setWsTab('setup')")
+        done = {r["name"][:-4]: r for r in rows}
+        paths = [r["output"] for r in rows if r["status"] == "OK"]
+        res = subprocess.run([self.eng["python"], "-c", READ, *paths], capture_output=True, text=True, env=self.eng.get("env"), timeout=300)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        read = json.loads(res.stdout)
+        return {n: r["status"] for n, r in done.items()}, {n: read[r["output"]] for n, r in done.items() if r["status"] == "OK"}
+
+    @staticmethod
+    def label(codec):
+        return {"LERC_DEFLATE": "LERC+DEFLATE", "WEBP": "WebP"}.get(codec, codec)
+
+    # ── tests ─────────────────────────────────────────────────────────────────
+    def test_auto_route_writes_the_codec_it_shows(self):
+        names = ("rgb", "rgba", "rgb_nir", "dem_m", "dem_ft", "classes", "mask")
+        self.add(*names)
+        for quality, rgb, dem in (("lossless", "ZSTD", "ZSTD"), ("lossy", "JPEG", "LERC_DEFLATE")):
+            with self.subTest(quality=quality):
+                self.js("q => { S.form.auto_route = true; S.form.quality_mode = q; syncFormToDom(); renderQueue(); }", quality)
+                shown = self.plan()
+                status, files = self.run_batch()
+                self.assertEqual(set(status.values()), {"OK"}, status)
+                want = dict(rgb=rgb, rgba=rgb, rgb_nir="ZSTD", dem_m=dem, dem_ft=dem, classes="DEFLATE", mask="DEFLATE")
+                self.assertEqual({n: f["codec"] for n, f in files.items()}, want)
+                self.assertEqual(shown, {n: self.label(c) for n, c in want.items()})
+                if quality == "lossy":
+                    self.assertAlmostEqual(files["dem_m"]["max_error"], 0.01)
+                    self.assertAlmostEqual(files["dem_ft"]["max_error"], 0.01 / 0.3048, places=6)
+                    self.assertIn("1 cm", self.page.text_content("#autoDemRule"))
+
+    def test_presets_write_what_their_tile_says(self):
+        for mode in ("cog", "compress"):
+            for preset, raster in (("ortho", "rgb"), ("dem", "dem_m"), ("dem_lossy", "dem_m"), ("thematic", "classes"),
+                                   ("archive", "rgb")):
+                with self.subTest(mode=mode, preset=preset):
+                    self.js("m => { S.files = []; switchMode(m); renderQueue(); }", mode)
+                    self.add(raster)
+                    self.js("p => { applyPreset(p); syncFormToDom(); renderQueue(); }", preset)
+                    self.assertEqual(self.js("() => activePreset()"), preset)
+                    want = self.js("([p, m]) => PRESETS[p][m]", [preset, mode])
+                    status, files = self.run_batch()
+                    self.assertEqual(status[raster], "OK")
+                    got = files[raster]
+                    self.assertEqual(got["codec"], want["compression"])
+                    self.assertEqual(got["layout"], "COG" if mode == "cog" else None)
+                    if mode == "cog":
+                        self.assertEqual(got["block"], [want["blocksize"]] * 2)
+                        self.assertGreater(got["overviews"], 0)
+                    if preset == "dem_lossy":
+                        self.assertAlmostEqual(got["max_error"], 0.01)
+
+    def test_a_codec_that_cannot_hold_a_raster_is_blocked(self):
+        self.add("dem_m", "mask", "rgb")
+        for mode in ("cog", "compress"):
+            for codec, blocked in (("JPEG", {"dem_m", "mask"}), ("LERC_DEFLATE", {"mask"})):
+                with self.subTest(mode=mode, codec=codec):
+                    self.js("""([m, c]) => { switchMode(m); Object.assign(S.form, { auto_route: false, type_chosen: true, compression: c,
+                               quality_mode: 'lossy', max_z_error: 1, max_z_error_unit: 'cm' }); syncFormToDom(); renderQueue(); }""", [mode, codec])
+                    status, files = self.run_batch()
+                    self.assertEqual({n for n in ("dem_m", "mask", "rgb") if status.get(n) != "OK"}, blocked, status)
+                    self.assertTrue(all(f["codec"] == codec for f in files.values()))
+
+    def test_max_error_in_cm_or_in_the_rasters_units(self):
+        self.add("dem_ft")
+        self.page.click('#segQual button[data-v="lossy"]')
+        self.js("() => { const d = $('#f_max_z_error').closest('details'); if (d) d.open = true; }")
+        self.assertEqual(self.js("() => [S.form.compression, S.form.max_z_error, S.form.max_z_error_unit]"), ["LERC_DEFLATE", 1, "cm"])
+        self.assertIn("0.0328 ft", self.page.text_content("#mzeWhisper"))
+        _status, files = self.run_batch()
+        self.assertAlmostEqual(files["dem_ft"]["max_error"], 0.01 / 0.3048, places=6)
+        self.page.select_option("#f_max_z_error_unit", "file")
+        self.assertEqual(self.js("() => S.form.max_z_error"), 0.01)
+        _status, files = self.run_batch()
+        self.assertAlmostEqual(files["dem_ft"]["max_error"], 0.01)
+
+    def test_exact_nodata_edges(self):
+        self.add("rgb_nodata")
+        self.js("() => { applyPreset('ortho'); syncFormToDom(); renderQueue(); const d = $('#rowNodataMask').closest('details'); if (d) d.open = true; }")
+        self.assertIn("NoData edges", self.page.text_content("#fileList"))
+        self.assertTrue(self.page.is_visible("#rowNodataMask"))
+        _status, files = self.run_batch()
+        self.assertEqual((files["rgb_nodata"]["nodata"], files["rgb_nodata"]["mask"]), (0, False))
+        self.page.click("#rowNodataMask .switch")
+        self.assertNotIn("NoData edges", self.page.text_content("#fileList"))
+        _status, files = self.run_batch()
+        self.assertEqual((files["rgb_nodata"]["nodata"], files["rgb_nodata"]["mask"]), (None, True))
+
+    def test_one_raster_with_its_own_settings(self):
+        self.add("rgb", "dem_m")
+        self.js("() => { S.form.auto_route = true; S.form.quality_mode = 'lossless'; syncFormToDom(); renderQueue(); }")
+        self.js("""() => { editRaster(fkey(S.files.find(f => /rgb/.test(f.path)).path));
+                   Object.assign(S.form, { auto_route: false, type_chosen: true, compression: 'WEBP', quality_mode: 'lossy' });
+                   storeOwn(); editRaster(null); syncFormToDom(); renderQueue(); }""")
+        self.assertEqual(self.plan(), dict(rgb="WebP", dem_m="ZSTD"))
+        status, _files = self.run_batch()
+        self.assertEqual(set(status.values()), {"OK"})
+
+    def test_estimate_is_close_to_the_output(self):
+        self.add("rgb", "dem_m")
+        self.js("() => { S.form.auto_route = true; S.form.quality_mode = 'lossy'; markDryRunStale(); syncFormToDom(); renderQueue(); }")
+        self.page.wait_for_function("() => S.dryRun && !S.dryBusy && !S.dryStale", timeout=120000)
+        total = self.js("() => S.dryRun.total_est_bytes")
+        self.run_batch()
+        written = self.js("() => S.job.results.reduce((a, r) => a + r.final_bytes, 0)")
+        self.assertLess(abs(total / written - 1), 0.15)
+
+    def test_every_control_has_a_name(self):
+        """Screen readers announce a control by its name; ids must be unique for labels to work."""
+        self.add("rgb", "dem_m")
+        for view in ("optimize", "compress", "inspect", "advisor"):
+            self.js("v => setView(v)", view)
+            with self.subTest(view=view):
+                self.assertEqual(self.js("""() => {
+                    const text = e => (e.getAttribute('aria-label') || e.title || e.textContent || '').trim();
+                    const named = e => text(e) || (e.getAttribute('aria-labelledby') || '').split(' ').some(i => i && text(document.getElementById(i) || e))
+                        || [...(e.labels || [])].some(text) || e.placeholder;
+                    return [...document.querySelectorAll('button, input, select, textarea, a[href], [role=button]')]
+                        .filter(e => e.offsetParent && !named(e)).map(e => e.outerHTML.slice(0, 120));
+                }"""), [])
+        self.assertEqual(self.js("""() => { const ids = [...document.querySelectorAll('[id]')].map(e => e.id);
+                                          return ids.filter((v, i) => ids.indexOf(v) !== i); }"""), [])
+
+    def test_the_run_button_works_from_the_keyboard(self):
+        self.add("rgb")
+        self.js("() => { applyPreset('ortho'); syncFormToDom(); renderQueue(); }")
+        self.js("o => { S.form.output_folder = o; syncFormToDom(); renderRunState(); }", tempfile.mkdtemp(dir=self.tmp))
+        self.page.focus("#btnRun")
+        self.page.keyboard.press("Enter")
+        self.page.wait_for_function("() => S.job && !jobActive() && S.job.results.length === 1", timeout=120000)
+        self.assertEqual(self.js("() => S.job.results[0].status"), "OK")
+
+    def test_the_interface_knows_every_engine_setting(self):
+        """A saved preset must hold every setting that changes the output of a raster."""
+        missing = self.js("""() => PER_FILE_KEYS.filter(k => !(k in DEFAULT_FORM))""")
+        self.assertEqual(missing, [])
+        self.assertEqual(tuple(self.js("() => [...LERC_DTYPES]")), common.LERC_DTYPES)
+
+
+if __name__ == "__main__":
+    unittest.main()
