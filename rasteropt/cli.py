@@ -107,6 +107,10 @@ def build_parser():
     pc.add_argument("--mask-black", action="store_true", help="Make every exact (0,0,0) pixel of a 3-band 8-bit RGB raster transparent (removes black borders).")
     pc.add_argument("--pixel-size", type=float, default=0.0, help="Target pixel size (GSD) in CRS units.")
     pc.add_argument("--pixel-resampling", default="AUTO", help="Warp resampling method for --pixel-size.")
+    pc.add_argument("--to-crs", default="", metavar="EPSG:CODE",
+                    help="Convert to another coordinate system. --pixel-size is then in its units.")
+    pc.add_argument("--web-tiles", action="store_true",
+                    help="Align the output to the tile grid of web maps (EPSG:3857, 256 px tiles, nearest zoom level).")
     pc.add_argument("--clip", default="", help="Vector polygon file to clip rasters to.")
     pc.add_argument("--clip-layer", default="", help="Layer name inside --clip vector.")
     pc.add_argument("--clip-where", default="", help="Optional SQL WHERE filter for --clip.")
@@ -354,7 +358,7 @@ def main(argv=None):
         cfg = dict(base, mode="cog", effort=args.effort, overviews=not args.no_overviews,
                    resampling=args.resampling, mask_black=args.mask_black,
                    pixel_size_enabled=args.pixel_size > 0, pixel_size=args.pixel_size,
-                   pixel_resampling=args.pixel_resampling,
+                   pixel_resampling=args.pixel_resampling, target_crs=args.to_crs, web_tiles=args.web_tiles,
                    clip_enabled=bool(args.clip), clip_path=os.path.abspath(args.clip) if args.clip else "",
                    clip_layer=args.clip_layer, clip_where=args.clip_where, clip_mode=args.clip_mode,
                    clip_nodata=args.clip_nodata, clip_crop=not args.no_crop, clip_all_touched=args.all_touched)

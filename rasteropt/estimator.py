@@ -87,10 +87,16 @@ def _describe(ds):
     )
 
 
+def mode_is_cog(cfg):
+    return (cfg.get('mode') or 'cog') == 'cog'
+
+
 def _transformed(ds, cfg, notes):
     """Apply pixel size and clip through an in-memory VRT, like the writer would."""
     src = ds
-    if cfg.get('pixel_size_enabled'):
+    from . import reproject
+    moved = mode_is_cog(cfg) and reproject.wanted(cfg)
+    if cfg.get('pixel_size_enabled') and not moved:
         try:
             ps = float(cfg.get('pixel_size'))
         except (TypeError, ValueError):
@@ -117,6 +123,11 @@ def _transformed(ds, cfg, notes):
             except ValueError:
                 pass
         src = gdal.Warp('', src, **{k: v for k, v in kw.items() if v is not None})
+    if moved:
+        from . import verify
+        plan = reproject.options(src, cfg, classes=verify.class_like(src))
+        src = plan.finish(gdal.Warp('', src, format='VRT', **plan.kw))
+        notes.extend(plan.notes)
     if cfg.get('mask_black'):
         notes.append('Black-border mask not simulated: the estimate treats the border as pixel data.')
     return src
@@ -298,7 +309,7 @@ def _estimate_raster(path, cfg):
         comp, mze = ('ZSTD' if 'ZSTD' in drv_opts else 'DEFLATE'), 0.0
         notes.append('Written lossless ({}): lossy LERC would move the NoData value, which is not below the '
                      'data.'.format(comp))
-    bs = int(cfg.get('blocksize') or 512)
+    bs = 256 if cfg.get('web_tiles') and mode_is_cog(cfg) else int(cfg.get('blocksize') or 512)
     jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
     if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
         raise EstimateError('Incompatible with JPEG ({}, {} band(s))'.format(dtype, nb))

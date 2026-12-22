@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, verify
+from . import prepare, reproject, verify
 from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.<NAME>)
     COMPRESS_NAMES, LOSSY, LERC_NAMES, RESAMPLING_NAMES, WARP_RESAMPLING_NAMES, WARP_RESAMPLING_GDAL,
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
@@ -57,7 +57,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         folder_filter = cfg.get('folder_filter') or DEFAULT_FILTER
         compress      = cfg.get('compression', 'DEFLATE')
         auto_route    = bool(cfg.get('auto_route', False))
-        blocksize     = int(cfg.get('blocksize', 512))
+        blocksize     = reproject.WEB_TILE if cfg.get('web_tiles') else int(cfg.get('blocksize', 512))
         build_ovr     = bool(cfg.get('overviews', True))
         resampling    = str(cfg.get('resampling') or 'AUTO').upper()
         if resampling not in RESAMPLING_NAMES:
@@ -312,7 +312,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             t_file = time.time()
             status = 'OK'
             info = {}
-            self._tl.clip_tmp = None
+            self._tl.tmps = []
             try:
                 file_args = args[:7] + (os.path.dirname(os.path.abspath(out_path)),) + args[8:]
                 self._tl.no_lossy_lerc = False
@@ -330,9 +330,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 status = str(exc) or exc.__class__.__name__
                 fb.pushInfo('  ERROR: {}'.format(status))
                 fb.pushInfo('  Continuing with next file...')
-            if self._tl.clip_tmp:
-                self._remove_all([self._tl.clip_tmp], None)
-                self._tl.clip_tmp = None
+            self._remove_all(self._tl.tmps, None)
             elapsed = time.time() - t_file
             out_mb  = self._file_mb(out_path)
             if status == 'OK':
@@ -645,7 +643,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         # ── optional pixel-size resampling check ──────────────────────────────
         active_resample = None
-        if resample:
+        if resample and not reproject.wanted(self._cfg):        # else the pixel size belongs to the new grid
             import math
             target_res = resample['pixel_size']
             gt = src_ds.GetGeoTransform(can_return_null=True)
@@ -730,10 +728,11 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             else:
                 stage_lbl, tkey = 'Masking black border', 'mask'
             self._stage(feedback, stage_lbl)
-            src_ds, self._tl.clip_tmp = self._make_clip(
+            src_ds, tmp = self._make_clip(
                 src_ds, clip, compress, thread_val, output_folder, feedback,
                 mask_black, active_resample)
-            cleanup.append(self._tl.clip_tmp)
+            self._tl.tmps.append(tmp)
+            cleanup.append(tmp)
             timings[tkey] = time.time() - t0
             self._step_done(feedback, {'clip_resample': 'Clip + resample', 'clip': 'Clip', 'resample_mask': 'Resample + mask',
                                        'resample': 'Resample', 'mask': 'Mask'}[tkey], timings[tkey])
@@ -741,6 +740,32 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             n_bands = src_ds.RasterCount
             width   = src_ds.RasterXSize
             height  = src_ds.RasterYSize
+
+        # ── optional new coordinate system or web tile grid (after the clip, in the source's own) ──
+        if reproject.wanted(self._cfg):
+            t0 = time.time()
+            self._stage(feedback, 'Converting coordinates')
+            try:
+                plan = reproject.options(src_ds, self._cfg, classes=classes or verify.class_like(src_ds))
+            except reproject.ReprojectError as exc:
+                raise COGError(str(exc))
+            for note in plan.notes[1:]:
+                feedback.pushInfo('  ' + note)
+            if alpha_suspect:
+                feedback.pushInfo('  WARNING: band {} is marked as alpha, but it holds values other than 0 and 255 ({}). It is '
+                                  'used as transparency here. If it is data (e.g. NIR), set the 4th band to data.'.format(
+                                      n_bands, alpha_detail))
+            alg = plan.kw.pop('resampleAlg')
+            src_ds, tmp = self._warp_tmp(src_ds, compress, thread_val, output_folder, feedback, plan.kw, [],
+                                         plan.notes[0], 'Reproject', resample_alg=alg)
+            src_ds = plan.finish(src_ds)
+            nodata_masked = nodata_masked or bool(plan.bands_to_mask)
+            self._tl.tmps.append(tmp)
+            cleanup.append(tmp)
+            timings['reproject'] = time.time() - t0
+            self._step_done(feedback, 'Reproject', timings['reproject'])
+            warped = True
+            n_bands, width, height = src_ds.RasterCount, src_ds.RasterXSize, src_ds.RasterYSize
 
         # ── JPEG / WebP guard ─────────────────────────────────────────────────
         # (re-read after a warp: clip / black-border masking may add an alpha band)
@@ -936,6 +961,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             resampling=resampling,
             overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
             overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
+        if self._cfg.get('web_tiles'):
+            opts.append('TILING_SCHEME=GoogleMapsCompatible')   # already on that grid: GDAL does not warp again
 
         feedback.pushInfo('  COG opts : {}'.format('  '.join(opts)))
         if alpha_suspect and compress in LERC_NAMES:
@@ -1160,6 +1187,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         if use_force:
             parts.append('OVR {}'.format(self._fmt_time(timings.get('ovr', 0))))
         parts.append('COG {}'.format(self._fmt_time(timings['write'])))
+        if 'reproject' in timings:
+            parts.append('Reproject {}'.format(self._fmt_time(timings['reproject'])))
         if 'check' in timings:
             parts.append('Check {}'.format(self._fmt_time(timings['check'])))
 
@@ -1169,7 +1198,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         if total > 0:
             share = sorted(((v, k) for k, v in timings.items() if isinstance(v, (int, float)) and v > 0), reverse=True)
             names = {'open': 'open', 'clip': 'clip', 'clip_resample': 'clip+resample', 'resample_mask': 'resample+mask',
-                     'resample': 'resample', 'mask': 'mask', 'ovr': 'pyramids', 'write': 'COG write', 'check': 'check'}
+                     'resample': 'resample', 'mask': 'mask', 'reproject': 'reproject', 'ovr': 'pyramids', 'write': 'COG write', 'check': 'check'}
             feedback.pushInfo('  Share    : ' + ', '.join('{} {:.0f}%'.format(names.get(k, k), v / total * 100)
                                                       for v, k in share[:4]))
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(

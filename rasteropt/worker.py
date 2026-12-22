@@ -22,8 +22,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, tiles, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, tiles, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, tiles, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, tiles, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
