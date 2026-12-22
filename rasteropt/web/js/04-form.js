@@ -214,6 +214,9 @@ function renderFormVisibility() {
   // the 4th-band choice only matters for 4-band 8-bit rasters (or when it was changed)
   const fourth = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.bands === 4 && i.dtype === 'Byte'; });
   $('#rowFourthBand').style.display = (fourth || (S.form.fourth_band || 'auto') !== 'auto') ? '' : 'none';
+  // exact NoData edges: for JPEG / WebP over a raster with a NoData value
+  const lossyNoData = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.nodata != null && !i.alpha_last && LOSSY.has(auto ? routedCodecFor(i, f) : comp); });
+  $('#rowNodataMask').style.display = (lossyNoData || f.nodata_mask) ? '' : 'none';
   $('#rowPredictor').style.display = (!isCog && !auto && !isLossy && !isLerc) ? '' : 'none';
 
   const mzeVal = Number(f.max_z_error || 0);

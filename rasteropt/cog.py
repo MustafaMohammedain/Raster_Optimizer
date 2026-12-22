@@ -70,6 +70,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         self._max_error = max_error = max_error_setting(cfg)
         fourth_band   = str(cfg.get('fourth_band') or 'auto').lower()
         self._fourth_band = fourth_band if fourth_band in verify.FOURTH_BAND_MODES else 'auto'
+        self._nodata_mask = bool(cfg.get('nodata_mask'))
         effort        = cfg.get('effort') or 'balanced'
         if effort not in ('fast', 'balanced', 'max'):
             effort = 'balanced'
@@ -487,6 +488,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         timings  = {}
         cleanup  = []
+        nodata_masked = False
         n_steps  = 3 if build_ovr else 2
 
         if paths_refer_to_same_file(output_path, input_path):
@@ -764,12 +766,17 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                     '(lossy), including band 4; use a lossless codec to keep it exact')
             elif n_bands == 4:
                 feedback.pushInfo('  NOTE: RGBA + WEBP -- alpha is stored natively by WebP')
+            if getattr(self, '_nodata_mask', False) and not alpha_last:
+                src_ds, mask_note = verify.nodata_as_mask(src_ds)
+                if mask_note:
+                    nodata_masked = retagged = True         # not the file itself: never reopen it by its path
+                    feedback.pushInfo('  ' + mask_note)
             if not alpha_last and any(src_ds.GetRasterBand(i).GetNoDataValue() is not None
                                       for i in range(1, n_bands + 1)):
                 feedback.pushInfo(
                     '  NOTE: NoData + {}: lossy compression changes pixel values next to NoData '
                     'areas, so a thin edge may no longer match the NoData value '
-                    '(for RGB orthos, "Mask black border" gives clean transparency)'.format(compress))
+                    '("Exact NoData edges" stores them as a mask)'.format(compress))
 
         # ── ZSTD note for elevation data ──────────────────────────────────────
         if compress == 'ZSTD' and data_type in self.FLOAT_TYPES:
@@ -1090,7 +1097,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
             # ── the file must still hold the same bands, georeferencing, NoData ─
             self._stage(feedback, 'Checking output')
-            errors, warnings = verify.compare(expected, tmp_out, alpha_to_mask=alpha_to_mask)
+            errors, warnings = verify.compare(expected, tmp_out, alpha_to_mask=alpha_to_mask,
+                                              mask_expected=nodata_masked)
             for wmsg in warnings:
                 feedback.pushInfo('  Check    : {}'.format(wmsg))
             if errors:

@@ -582,6 +582,7 @@ class RasterCompressor:
             jpeg_quality=jpeg_quality,
             max_error=max_error,
             fourth_band=str(cfg.get("fourth_band") or "auto").lower(),
+            nodata_mask=bool(cfg.get("nodata_mask")),
             predictor=predictor,
             tiled=tiled,
             blocksize=blocksize,
@@ -878,10 +879,17 @@ class RasterCompressor:
                 fb.push_info("  Note : {}".format(note))
             if alpha_suspect and (extra.get("maskBand") or eff_comp in LERC_COMPRESSIONS):
                 fb.push_info(verify.alpha_warning(nb, alpha_detail, eff_comp))
+            nodata_masked = False
+            if p.get("nodata_mask") and eff_comp in LOSSY_COMPRESSIONS and not alpha_last:
+                src_ds, mask_note = verify.nodata_as_mask(src_ds)
+                if mask_note:
+                    nodata_masked = extra["internal_mask"] = True
+                    fb.push_info("  Note : {}".format(mask_note))
             if eff_comp in LOSSY_COMPRESSIONS and not extra.get("maskBand") and any(
                     src_ds.GetRasterBand(i).GetNoDataValue() is not None for i in range(1, nb + 1)):
                 fb.push_info("  Note : NoData + {}: lossy compression changes pixel values next to "
-                             "NoData areas, so a thin edge may no longer match the NoData value".format(eff_comp))
+                             "NoData areas, so a thin edge may no longer match the NoData value "
+                             "(\"Exact NoData edges\" stores them as a mask)".format(eff_comp))
 
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
@@ -934,7 +942,8 @@ class RasterCompressor:
 
             # The written file must still hold the same bands, georeferencing and NoData
             fb.set_stage("Verifying output")
-            errors, warnings = verify.compare(expected, tmp_path, alpha_to_mask=bool(extra.get("maskBand")))
+            errors, warnings = verify.compare(expected, tmp_path, alpha_to_mask=bool(extra.get("maskBand")),
+                                              mask_expected=nodata_masked)
             for wmsg in warnings:
                 fb.push_info("  Check: {}".format(wmsg))
             if errors:

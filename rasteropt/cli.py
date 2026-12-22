@@ -42,6 +42,8 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--cache-mb", type=int, default=0, help="GDAL cache MB (0 = Auto streaming).")
     p.add_argument("--files-at-once", default="auto", help="Parallel small files: auto, 1, 2, 4.")
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
+    p.add_argument("--nodata-mask", action="store_true",
+                   help="JPEG / WebP: store NoData pixels as an exact on/off mask, so the edges stay clean.")
     p.add_argument("--dry-run", action="store_true",
                    help="Write nothing: print the output name, codec and estimated size of each raster.")
     p.add_argument("--report", type=_report_path, metavar="FILE",
@@ -288,7 +290,7 @@ def main(argv=None):
         fourth_band=getattr(args, "fourth_band", "auto"),
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
-        blocksize=args.blocksize, sparse_tiles=args.sparse,
+        blocksize=args.blocksize, sparse_tiles=args.sparse, nodata_mask=args.nodata_mask,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )
     if args.cmd == "cog":

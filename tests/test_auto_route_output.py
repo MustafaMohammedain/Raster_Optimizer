@@ -38,6 +38,10 @@ patch = [[random.randint(1, 8) for _ in range(N // 16)] for _ in range(N // 16)]
 make('classes.tif', [patch[y // 16][x // 16] for y in range(N) for x in range(N)], None, gdal.GDT_Byte, 'B')
 make('classes_u16.tif', [patch[y // 16][x // 16] * 100 for y in range(N) for x in range(N)], None, gdal.GDT_UInt16, 'H')
 make('gray.tif', rgb, None, gdal.GDT_Byte, 'B')
+edge = [math.hypot(x - N / 2, y - N / 2) > N * .42 for y in range(N) for x in range(N)]
+bands = [[0 if e else v if b < 2 or i % 50 else 0 for i, (e, v) in enumerate(zip(edge, rgb))] for b in range(3)]    # blue is 0 in some valid pixels
+make('rgb_nodata0.tif', bands, 0, gdal.GDT_Byte, 'B', 3)
+make('gray_nodata0.tif', bands[0], 0, gdal.GDT_Byte, 'B')
 make('dem_i16.tif', [int(z * 40) for z in dem], None, gdal.GDT_Int16, 'h')
 make('rgbx_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4)
 make('rgba_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4, alpha=True)
@@ -147,6 +151,42 @@ class TestAutoRouteOutput(unittest.TestCase):
             est = json.loads([ln for ln in out.splitlines() if ln.startswith("@@ESTIMATE@@")][0][len("@@ESTIMATE@@"):])
             _got, _log, row = self._run("rgba_soft.tif", mode, auto_route=False, compression="JPEG")
             self.assertLess(abs(est["total_est_bytes"] / row["final_bytes"] - 1), 0.15, mode)
+
+    def test_exact_nodata_edges(self):
+        """JPEG and WebP move NoData pixels at the edge; with nodata_mask the masked area is exact."""
+        code = r"""
+import json, sys
+from osgeo import gdal
+gdal.UseExceptions()
+src, dst = gdal.Open(sys.argv[1]), gdal.Open(sys.argv[2])
+w, h, n = src.RasterXSize, src.RasterYSize, src.RasterCount
+bands = [src.GetRasterBand(i + 1).ReadRaster(0, 0, w, h) for i in range(n)]
+want = [any(px) for px in zip(*bands)]
+b = dst.GetRasterBand(1)
+if b.GetNoDataValue() is None:
+    got = [bool(v) for v in b.GetMaskBand().ReadRaster(0, 0, w, h)]
+else:
+    got = [any(px) for px in zip(*[dst.GetRasterBand(i + 1).ReadRaster(0, 0, w, h) for i in range(n)])]
+print(json.dumps(dict(wrong=sum(p != q for p, q in zip(want, got)), nodata=b.GetNoDataValue(), bands=dst.RasterCount,
+                      codec=dst.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE'))))
+"""
+        for mode in ("cog", "compress"):
+            for name, kw in (("rgb_nodata0.tif", dict(auto_route=True)), ("gray_nodata0.tif", dict(auto_route=False, compression="JPEG")),
+                             ("rgb_nodata0.tif", dict(auto_route=False, compression="WEBP"))):
+                if kw.get("compression") == "WEBP" and not self.eng["info"].get("cog_webp"):
+                    continue
+                for mask in (False, True):
+                    with self.subTest(mode=mode, name=name, mask=mask, **kw):
+                        cfg = self._cfg(name, mode, nodata_mask=mask, **kw)
+                        log = self._worker("--worker", cfg)
+                        row = [json.loads(ln[2:]) for ln in log.splitlines() if ln.startswith("R|")][0]
+                        self.assertEqual(row["status"], "OK", log)
+                        got = json.loads(self._py(code, cfg["input_files"][0], row["output"]))
+                        self.assertEqual(got["codec"].replace("YCbCr ", ""), kw.get("compression", "JPEG"))
+                        self.assertEqual(got["nodata"], None if mask else 0)
+                        (self.assertEqual if mask else self.assertGreater)(got["wrong"], 0)
+                        est = [ln for ln in self._worker("--estimate", cfg).splitlines() if ln.startswith("@@ESTIMATE@@")][0]
+                        self.assertLess(abs(json.loads(est[len("@@ESTIMATE@@"):])["total_est_bytes"] / row["final_bytes"] - 1), 0.15)
 
     def test_log_header_names_auto_route(self):
         _got, log, _row = self._run("dem_m9999.tif", "cog")

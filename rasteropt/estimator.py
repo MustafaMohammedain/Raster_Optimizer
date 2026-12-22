@@ -304,6 +304,8 @@ def _estimate_raster(path, cfg):
     # As the writers do: a last band marked alpha becomes the mask. Auto-route has already kept JPEG
     # away from an alpha band that holds data; a codec picked by hand uses it as marked.
     alpha = info['alpha_last']
+    if cfg.get('nodata_mask') and comp in ('JPEG', 'WEBP') and not alpha:
+        ds, _note = verify.nodata_as_mask(ds)
     if mode == 'cog':
         level = effort_level(comp, str(cfg.get('effort') or 'balanced'))
         pred = cog_predictor(comp, dtype, has_color_table=info['has_ct'], nbits=info['nbits'])

@@ -116,8 +116,8 @@ function fileIssues(inf, path, form = null) {
       + 'or keep the source if it is already small enough.' });
   }
   const noDataEdges = () => {
-    if (inf.nodata == null || inf.alpha_last || iss.some(x => x.lvl === 'err') || (f.mode === 'cog' && f.mask_black)) return;
-    iss.push({ lvl: 'warn', msg: 'NoData edges', tip: 'Lossy compression changes pixel values next to NoData areas, so a thin edge may no longer match the NoData value.' });
+    if (inf.nodata == null || inf.alpha_last || f.nodata_mask || iss.some(x => x.lvl === 'err') || (f.mode === 'cog' && f.mask_black)) return;
+    iss.push({ lvl: 'warn', msg: 'NoData edges', tip: 'Lossy compression changes pixel values next to NoData areas, so a thin edge may no longer match the NoData value. Turn on "Exact NoData edges" under Compression to store NoData as a mask.' });
   };
   if (f.auto_route) {
     const routed = routedCodecFor(inf, f);

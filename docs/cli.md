@@ -44,6 +44,7 @@ it finds that has the COG driver and passes a write test.
 | `--single-thread` | Do not use several CPU cores inside GDAL |
 | `--cache-mb N` | GDAL cache in MB. `0` = automatic (streaming) |
 | `--files-at-once N` | Process small files in parallel: `auto`, `1`, `2` or `4` |
+| `--nodata-mask` | JPEG / WebP: store NoData as an exact on/off mask instead of a pixel value, so the edges stay clean |
 | `--sparse` | Do not write empty tiles (`SPARSE_OK=TRUE`) |
 | `-c, --compression CODEC` | `DEFLATE`, `ZSTD`, `LZW`, `JPEG`, `WEBP`, `LERC`, `LERC_DEFLATE` or `LERC_ZSTD` |
 | `--auto-route` | Pick the codec per raster (see below). `-c` is then ignored |

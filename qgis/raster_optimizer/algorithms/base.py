@@ -161,16 +161,20 @@ class EngineAlgorithm(QgsProcessingAlgorithm):
 
     FOURTH_BAND = "FOURTH_BAND"
     SPARSE_TILES = "SPARSE_TILES"
+    NODATA_MASK = "NODATA_MASK"
 
     def add_band_parameters(self):
-        """4th band and sparse tiles: the same advanced settings in both tools."""
+        """4th band, exact NoData edges and sparse tiles: the same advanced settings in both tools."""
         self.addParameter(advanced(QgsProcessingParameterEnum(
             self.FOURTH_BAND, "4th band of 8-bit 4-band rasters", [t for _, t in FOURTH_BAND], defaultValue=0)))
+        self.addParameter(advanced(QgsProcessingParameterBoolean(
+            self.NODATA_MASK, "Exact NoData edges for JPEG and WebP (store NoData as an on/off mask)", False)))
         self.addParameter(advanced(QgsProcessingParameterBoolean(
             self.SPARSE_TILES, "Leave out empty tiles (sparse files; nodata or fully transparent)", False)))
 
     def band_cfg(self, parameters, context):
         return dict(fourth_band=FOURTH_BAND[self.parameterAsEnum(parameters, self.FOURTH_BAND, context)][0],
+                    nodata_mask=self.parameterAsBool(parameters, self.NODATA_MASK, context),
                     sparse_tiles=self.parameterAsBool(parameters, self.SPARSE_TILES, context))
 
     def add_output_parameters(self):

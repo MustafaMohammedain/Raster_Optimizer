@@ -239,6 +239,28 @@ def lerc_limit(ds, value, unit, auto=False):
         value, unit, limit, name, ', scale {:g}'.format(scale) if scale not in (None, 0.0, 1.0) else '')
 
 
+def nodata_as_mask(ds):
+    """``ds`` with its NoData pixels as an on/off mask instead of a NoData value (for JPEG and WebP).
+
+    Lossy image codecs change pixel values, so next to a NoData area some NoData pixels no longer hold the
+    value and some image pixels do. A mask is stored losslessly beside the pixels. A pixel is masked when
+    every band holds its NoData value, so a pure blue pixel (0, 0, 255) with NoData 0 stays visible.
+
+    Returns ``(dataset, note)``: an in-memory VRT over the same data, or ``(ds, None)`` when there is
+    nothing to convert (no NoData value on every band, an alpha band, or a mask already)."""
+    bands = [ds.GetRasterBand(i) for i in range(1, ds.RasterCount + 1)]
+    values = [b.GetNoDataValue() for b in bands]
+    if any(v is None for v in values) or bands[0].GetMaskFlags() & (gdal.GMF_PER_DATASET | gdal.GMF_ALPHA):
+        return ds, None
+    tagged = gdal.Translate('', ds, format='VRT')
+    # GDAL then masks a pixel only where all bands are NoData, not where any of them is
+    tagged.SetMetadataItem('NODATA_VALUES', ' '.join('{:.17g}'.format(v) for v in values))
+    masked = gdal.Translate('', tagged, format='VRT', maskBand='mask', noData='none')
+    masked.SetMetadataItem('NODATA_VALUES', None)
+    return masked, 'NoData {} is stored as an exact on/off mask instead of a pixel value.'.format(
+        ' / '.join('{:g}'.format(v) for v in dict.fromkeys(values)))
+
+
 class NoDataChanged(Exception):
     """Lossy LERC moved NoData pixels off the NoData value (see ``nodata_changed``)."""
 
@@ -359,11 +381,12 @@ def _same_number(a, b):
     return a == b or abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))
 
 
-def compare(expected, path, alpha_to_mask=False):
+def compare(expected, path, alpha_to_mask=False, mask_expected=False):
     """Compare the written file with ``expected`` (a ``snapshot``).
 
     ``alpha_to_mask``: the last (alpha) band was turned into an internal mask
-    (JPEG), so the output has one band less and must carry a mask.
+    (JPEG), so the output has one band less and must carry a mask. ``mask_expected``: the NoData
+    value was turned into a mask (``nodata_as_mask``).
     Returns ``(errors, warnings)``: lists of short messages."""
     errors, warnings = [], []
     ds = gdal.Open(path, gdal.GA_ReadOnly)
@@ -407,9 +430,10 @@ def compare(expected, path, alpha_to_mask=False):
             if want_nd is not None and not _same_number(float(want_nd), float(got_nd)):
                 errors.append("NoData value of band {} changed: {} -> {}".format(i + 1, want_nd, got_nd))
                 break
-        if alpha_to_mask and got["bands"]:
+        if (alpha_to_mask or mask_expected) and got["bands"]:
             if not ds.GetRasterBand(1).GetMaskFlags() & gdal.GMF_PER_DATASET:
-                errors.append("transparency mask is missing (alpha band was not converted)")
+                errors.append("transparency mask is missing ({} was not converted)".format(
+                    "alpha band" if alpha_to_mask else "NoData"))
     finally:
         ds = None
     return errors, warnings
