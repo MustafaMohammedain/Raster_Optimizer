@@ -9,6 +9,7 @@ way. The result carries a 95% confidence range.
 
 Runs inside the GDAL engine subprocess (``gdal`` is injected by ``rasteropt.worker``).
 """
+import array
 import itertools
 import math
 import os
@@ -119,6 +120,24 @@ def _transformed(ds, cfg, notes):
     if cfg.get('mask_black'):
         notes.append('Black-border mask not simulated: the estimate treats the border as pixel data.')
     return src
+
+
+def _nodata_would_move(ds, max_z_error):
+    """Would lossy LERC shift NoData pixels of ``ds``? Judged from a coarse read of up to 512 x 512 pixels:
+    there are NoData pixels, and the value is not the lowest one (LERC stores the lowest exactly).
+    Values too far apart for LERC's integers, such as 3.4e38, are stored as they are."""
+    w, h = ds.RasterXSize, ds.RasterYSize
+    for i in range(1, ds.RasterCount + 1):
+        b = ds.GetRasterBand(i)
+        nodata = b.GetNoDataValue()
+        if nodata is None or nodata != nodata:
+            continue
+        values = array.array('d', b.ReadRaster(0, 0, w, h, min(w, 512), min(h, 512), buf_type=gdal.GDT_Float64))
+        near = 1e-6 * max(1.0, abs(nodata))
+        real = [v for v in values if abs(v - nodata) > near and v == v]
+        if real and len(real) < len(values) and min(real) < nodata < min(real) + 2.0 * max_z_error * 2 ** 30:
+            return True
+    return False
 
 
 def _positions(ntx, nty, n_side):
@@ -250,7 +269,7 @@ def _estimate_raster(path, cfg):
     ds = _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
-    from .common import LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, max_error_setting, route_codec
+    from .common import LERC_FAMILY, lerc_refusal, auto_overview_resampling, lossless_lerc_swap, max_error_setting, route_codec
 
     drv = gdal.GetDriverByName('GTiff')
     drv_opts = (drv.GetMetadataItem('DMD_CREATIONOPTIONLIST') or '') if drv else ''
@@ -267,6 +286,13 @@ def _estimate_raster(path, cfg):
     if swap:
         notes.append('{} with max error 0 is written as {} (float data)'.format(comp, swap))
         comp = swap
+    if lerc_refusal(comp, dtype, info['nbits']):
+        raise EstimateError(lerc_refusal(comp, dtype, info['nbits']))
+    if comp in LERC_FAMILY and mze > 0 and _nodata_would_move(ds, mze):
+        # the writers find this after writing, and then write the raster lossless (verify.nodata_changed)
+        comp, mze = ('ZSTD' if 'ZSTD' in drv_opts else 'DEFLATE'), 0.0
+        notes.append('Written lossless ({}): lossy LERC would move the NoData value, which is not below the '
+                     'data.'.format(comp))
     bs = int(cfg.get('blocksize') or 512)
     jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
     if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
@@ -423,6 +449,7 @@ def _estimate_raster(path, cfg):
     half = var_half * (1 + (ovr_bytes / full if full else 0))
     return dict(
         path=path, file=os.path.basename(path), codec=comp, est_bytes=int(round(est)),
+        max_z_error=mze if comp in LERC_FAMILY else None,
         low_bytes=int(round(max(0, est - half))), high_bytes=int(round(est + half)),
         rel_range=round(half / est, 4) if est else 0.0, samples=len(samples), tiles=ntiles,
         exact=exact, full_bytes=int(round(full)), overview_bytes=int(round(ovr_bytes)),
@@ -459,9 +486,10 @@ def estimate_output(cfg):
     if sfx is None:
         sfx = '_COG' if mode == 'cog' else '_compressed'
     filt = cfg.get('folder_filter') or '*.tif;*.tiff;*.img;*.asc;*.jp2;*.vrt'
+    own = []
     paths = gather_inputs([p for p in (cfg.get('input_files') or []) if p and os.path.isfile(p)],
                           cfg.get('input_folders') or [], filt, bool(cfg.get('recursive')),
-                          exclude_suffix=sfx)
+                          exclude_suffix=sfx, excluded=own)
     if not paths:
         raise EstimateError('Add at least one raster file or folder to estimate the output size.')
     rows, total = [], 0
@@ -473,5 +501,17 @@ def estimate_output(cfg):
         except Exception as exc:
             r = dict(path=p, file=os.path.basename(p), status='err', error=str(exc))
         rows.append(r)
+    if cfg.get('plan_outputs'):             # --dry-run: also the output names, as the writers choose them
+        from .compress import RasterCompressor, plan_outputs
+        outs, skipped, errors = plan_outputs(
+            paths, cfg.get('output_folder') or '', suffix=sfx, if_exists=cfg.get('if_exists') or 'rename',
+            same_folder=bool(cfg.get('same_folder')), valid_fn=RasterCompressor._output_valid,
+            protected_paths=own)
+        for i, r in enumerate(rows):
+            r['output'] = outs[i]
+            if i in errors:
+                r.update(status='err', error=errors[i])
+            elif i in skipped:
+                r['skip'] = True
     return dict(ok=True, count=len(rows), total_est_bytes=total, files=rows,
                 seconds=round(time.time() - t0, 2))

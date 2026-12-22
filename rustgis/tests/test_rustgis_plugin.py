@@ -1040,6 +1040,25 @@ def test_lossy_lerc_never_moves_nodata(tmp_path):
     assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
 
 
+def test_lerc_refuses_what_it_cannot_store_and_empty_files_are_noticed(tmp_path, monkeypatch):
+    """GDAL writes zeros for these types with LERC, prints an error and still returns a file."""
+    values = 100 + np.random.default_rng(2).normal(0, 5, (300, 300))
+    for name, data, opts in (("int64", values.astype("int64"), {}), ("complex", values.astype("complex64"), {}),
+                             ("bits1", (values > 100).astype("uint8"), {"nbits": 1})):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=300, height=300, count=1, dtype=data.dtype,
+                           crs=CRS.from_epsg(32640), transform=Affine(1, 0, 600000, 0, -1, 2600000), **opts) as dst:
+            dst.write(data, 1)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            for refusal, message in ((rio_engine.lerc_refusal, "LERC cannot store"), (lambda *a: None, "differs from the source|Error|error")):
+                with monkeypatch.context() as patch:
+                    patch.setattr(rio_engine, "lerc_refusal", refusal)
+                    with pytest.raises(Exception, match=message):
+                        write(str(src), str(tmp_path / "out.tif"), codec="LERC", max_z_error=0, keep_lossless_lerc=True)
+                assert not (tmp_path / "out.tif").exists()
+    assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
+
+
 def test_max_error_follows_the_height_unit(tmp_path):
     rng = np.random.default_rng(3)
     y, x = np.mgrid[0:256, 0:256]

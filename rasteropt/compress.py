@@ -20,7 +20,7 @@ from . import verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
-                     lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file, real_path_key, route_codec,
+                     lerc_refusal, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file, real_path_key, route_codec,
                      max_error_setting, max_error_text, same_existing_file, FILE_UNITS)
 
 gdal = None  # injected by rasteropt.worker inside the GDAL engine subprocess
@@ -60,13 +60,15 @@ def resolve_predictor(predictor_mode, dtype_name, has_color_table=False, nbits=N
 
     ``auto`` selects:
       - '3' (floating-point horizontal differencing) for Float32 / Float64
-      - '1' (none) for palette / 1-bit / complex rasters
+      - '1' (none) for palette / 1-bit / complex rasters, and packed values such as 12-bit
       - '2' (integer horizontal differencing) for Byte / Int / UInt continuous rasters
     """
     mode = str(predictor_mode or "auto").lower()
     is_float = dtype_name in DTYPE_FLOAT_NAMES
     is_int = dtype_name in DTYPE_INT_NAMES
 
+    if nbits not in (None, 1, 8, 16, 32, 64) and mode != "1":           # libtiff has no predictor for these
+        return "1", "{}-bit values are packed: no predictor".format(nbits)
     if mode == "auto":
         if is_float:
             return "3", "auto (Float -> floating-point predictor 3)"
@@ -661,6 +663,7 @@ class RasterCompressor:
                 bands=meta.get("bands"),
                 src_compression=meta.get("src_compression"),
                 compression=meta.get("compression"),
+                max_z_error=meta.get("max_z_error"),
                 notes=meta.get("notes") or [],
                 verified=bool(meta.get("verified")) and status == "OK",
                 attempted_bytes=meta.get("attempted_bytes"),
@@ -847,6 +850,10 @@ class RasterCompressor:
                              "to keep LERC.".format(eff_comp, dtype_name, swap))
                 eff_comp, eff_pred = swap, "auto"
 
+            refusal = lerc_refusal(eff_comp, dtype_name, nbits)
+            if refusal:
+                raise CompressError(refusal)
+
             creation_opts, extra, notes = build_creation_options(
                 compression=eff_comp,
                 zlevel=p["zlevel"],
@@ -869,8 +876,8 @@ class RasterCompressor:
             fb.push_info("  Opts : {}".format(" ".join(creation_opts)))
             for note in notes:
                 fb.push_info("  Note : {}".format(note))
-            if alpha_suspect and extra.get("maskBand"):
-                fb.push_info(verify.alpha_warning(nb, alpha_detail))
+            if alpha_suspect and (extra.get("maskBand") or eff_comp in LERC_COMPRESSIONS):
+                fb.push_info(verify.alpha_warning(nb, alpha_detail, eff_comp))
             if eff_comp in LOSSY_COMPRESSIONS and not extra.get("maskBand") and any(
                     src_ds.GetRasterBand(i).GetNoDataValue() is not None for i in range(1, nb + 1)):
                 fb.push_info("  Note : NoData + {}: lossy compression changes pixel values next to "
@@ -932,6 +939,9 @@ class RasterCompressor:
                 fb.push_info("  Check: {}".format(wmsg))
             if errors:
                 raise CompressError("Output check failed - " + "; ".join(errors))
+            wrong = verify.sample_differs(src_ds, tmp_path, eff_comp, limit, fb.is_canceled)
+            if wrong:
+                raise CompressError("Output check failed - {}. The output was not saved.".format(wrong))
             if verify.needs_nodata_check(src_ds, eff_comp, limit):
                 fb.set_stage("Checking NoData pixels")
                 moved = verify.nodata_changed(src_ds, tmp_path, fb.is_canceled)
@@ -967,6 +977,7 @@ class RasterCompressor:
                 bands=nb,
                 src_compression=src_comp,
                 compression=eff_comp,
+                max_z_error=limit if eff_comp in LERC_COMPRESSIONS else None,
                 notes=notes,
                 kept_original=False,
                 verified=True,

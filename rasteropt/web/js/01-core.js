@@ -318,6 +318,7 @@ const CODEC_GROUPS = {
   lossy:    { main: ['LERC_DEFLATE', 'JPEG', 'WEBP'], adv: ['LERC', 'LERC_ZSTD'] },
 };
 const LERC = new Set(['LERC', 'LERC_DEFLATE', 'LERC_ZSTD']);
+const LERC_DTYPES = new Set(['Byte', 'Int8', 'UInt16', 'Int16', 'UInt32', 'Int32', 'Float32', 'Float64']);   // common.LERC_DTYPES
 // Auto-route + Lossy writes float rasters with LERC within this error (engine: common.AUTO_LOSSY_MAX_Z_ERROR)
 const AUTO_LOSSY_MZE = 1, AUTO_LOSSY_UNIT = 'cm';
 // The max error as text: "1 cm", or the bare number in the raster's own units

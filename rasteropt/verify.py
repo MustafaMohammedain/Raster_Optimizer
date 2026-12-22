@@ -9,8 +9,9 @@ silently delivering a raster that lost bands, georeferencing or NoData.
 import array
 import logging
 import math
+import time
 
-from .common import (AUTO_SMALL_MAX_Z_ERROR, AUTO_SMALL_SPAN, CLASS_DTYPES, FILE_UNITS, error_in_raster,
+from .common import (AUTO_SMALL_MAX_Z_ERROR, AUTO_SMALL_SPAN, CLASS_DTYPES, FILE_UNITS, LERC_FAMILY, error_in_raster,
                      looks_like_classes, metres_per_unit)
 
 gdal = None     # injected by rasteropt.worker
@@ -147,8 +148,11 @@ def alpha_looks_like_data(ds, window=512, max_pixels=_ALPHA_SCAN_MAX_PIXELS):
     return alpha_check(ds, window, max_pixels)[0]
 
 
-def alpha_warning(nb, detail):
+def alpha_warning(nb, detail, codec='JPEG'):
     """Log line for a band marked alpha that is treated as data."""
+    if codec in LERC_FAMILY:
+        return ("  WARNING: band {} is marked as alpha, but it holds values other than 0 and 255 ({}). LERC sets the "
+                "other bands to 0 wherever it is 0. If it is data (e.g. NIR), set the 4th band to data.".format(nb, detail))
     if "could not be read" in detail:
         return ("  WARNING: band {} is marked as alpha, but it could not be checked ({}) - "
                 "JPEG keeps only an on/off mask from it. Use a lossless codec to keep it.".format(nb, detail))
@@ -292,6 +296,54 @@ def nodata_changed(src, path, cancelled=None):
                     same = sm.ReadRaster(0, y, w, n) == om.ReadRaster(0, y, w, n)
                 if not same:
                     return 'NoData pixels of band {} no longer hold {:g}'.format(i, nodata)
+    finally:
+        out = None
+    return None
+
+
+_SAMPLE_SIZE = 256
+_SAMPLE_SECONDS = 5.0
+
+
+def sample_differs(src, path, codec, max_z_error=0.0, cancelled=None):
+    """Compare up to 25 windows of the written file with ``src``, pixel by pixel.
+
+    GDAL can fail to encode a tile, print an error and still return a dataset: the file then has the right
+    size, bands and tags, and zeros for pixels. Lossless codecs must give the same bytes, LERC values within
+    the max error. JPEG and WebP change every pixel, so there only a window that lost all its content
+    counts. Returns None when the windows agree, else a short message."""
+    out = gdal.Open(path, gdal.GA_ReadOnly)
+    if out is None:
+        return 'the written file cannot be opened'
+    codec = str(codec).upper()
+    w, h = src.RasterXSize, src.RasterYSize
+    size_x, size_y = min(_SAMPLE_SIZE, w), min(_SAMPLE_SIZE, h)
+    start = time.time()
+    try:
+        # corners, edges and centre: a 5 x 5 grid, row by row so that strips are decoded once
+        for y in sorted({round(j * (h - size_y) / 4) for j in range(5)}):
+            for x in sorted({round(i * (w - size_x) / 4) for i in range(5)}):
+                if (cancelled is not None and cancelled()) or time.time() - start > _SAMPLE_SECONDS:
+                    return None
+                window = (x, y, size_x, size_y)
+                for i in range(1, min(src.RasterCount, out.RasterCount) + 1):
+                    sb, ob = src.GetRasterBand(i), out.GetRasterBand(i)
+                    if codec in ('JPEG', 'WEBP'):
+                        a, b = sb.ReadRaster(*window), ob.ReadRaster(*window)
+                        mask = ob.GetMaskBand().ReadRaster(*window)
+                        bad = max(a) - min(a) > 32 and max(b) == min(b) and min(mask) == 255
+                    elif codec in LERC_FAMILY:
+                        a, b = (array.array('d', band.ReadRaster(*window, buf_type=gdal.GDT_Float64)) for band in (sb, ob))
+                        slack = max_z_error * 1.001
+                        # pixels outside the mask do not count: LERC stores 0 under full transparency, and
+                        # NoData pixels have a check of their own
+                        bad = any(m and abs(p - q) > slack + 1e-6 * abs(p)                        # NaN: never
+                                  for p, q, m in zip(a, b, sb.GetMaskBand().ReadRaster(*window)))
+                    else:
+                        bad = sb.ReadRaster(*window) != ob.ReadRaster(*window)
+                    if bad:
+                        return 'band {} differs from the source near column {}, row {}'.format(
+                            i, x + size_x // 2, y + size_y // 2)
     finally:
         out = None
     return None

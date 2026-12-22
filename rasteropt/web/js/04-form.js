@@ -31,7 +31,7 @@ function routedCodecFor(inf, form = S.form) {
   const zstdOk = !S.engine || !!S.engine.zstd;
   if (inf.has_color_table || inf.nbits === 1) return 'DEFLATE';
   // DEMs: LERC within 1 cm when Lossy is chosen, otherwise lossless (same rule as common.route_codec)
-  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return form.quality_mode === 'lossy' ? 'LERC_DEFLATE' : (zstdOk ? 'ZSTD' : 'DEFLATE');
+  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return (form.quality_mode === 'lossy' && LERC_DTYPES.has(inf.dtype)) ? 'LERC_DEFLATE' : (zstdOk ? 'ZSTD' : 'DEFLATE');
   if (form.quality_mode !== 'lossless' && inf.dtype === 'Byte'
       && (inf.bands === 3 || (inf.bands === 4 && inf.alpha_last && !inf.alpha_suspect))) return 'JPEG';
   return zstdOk ? 'ZSTD' : 'DEFLATE';

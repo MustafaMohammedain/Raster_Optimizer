@@ -69,6 +69,7 @@ from rasteropt.common import (  # noqa: E402
     fmt_time,
     gather_inputs,
     CLASS_DTYPES,
+    lerc_refusal,
     looks_like_classes,
     lossless_lerc_swap,
     metres_per_unit,
@@ -169,6 +170,8 @@ def resolve_predictor(
     is_float = dtype_name in _FLOAT_DTYPES
     is_int = dtype_name in _INT_DTYPES
 
+    if nbits not in (None, 1, 8, 16, 32, 64) and mode != "1":           # libtiff has no predictor for these
+        return "1", f"{nbits}-bit values are packed: no predictor"
     if mode == "auto":
         if is_float:
             return "3", "auto (Float -> floating-point predictor 3)"
@@ -455,6 +458,32 @@ def _verify_output(
 
 class _NoDataMoved(Exception):
     """Lossy LERC moved NoData pixels off the NoData value."""
+
+
+def _check_sample_pixels(src_path: str, out_path: str, codec: str, max_z_error: float | None) -> None:
+    """Compare up to 25 windows with the source: GDAL can fail to encode a tile and still return a file
+    with the right size and tags, but zeros for pixels. Same check as rasteropt.verify.sample_differs."""
+    with rasterio.open(src_path) as src, rasterio.open(out_path) as out:
+        size_x, size_y = min(256, src.width), min(256, src.height)
+        for y in sorted({round(j * (src.height - size_y) / 4) for j in range(5)}):
+            for x in sorted({round(i * (src.width - size_x) / 4) for i in range(5)}):
+                w = Window(x, y, size_x, size_y)
+                for i in range(1, min(src.count, out.count) + 1):
+                    a, b = src.read(i, window=w), out.read(i, window=w)
+                    if codec in ("JPEG", "WEBP"):
+                        bad = np.ptp(a) > 32 and np.ptp(b) == 0 and out.read_masks(i, window=w).min() == 255
+                    elif codec in LERC_NAMES:
+                        # LERC stores 0 under full transparency, and NoData has a check of its own
+                        seen = (src.read_masks(i, window=w) > 0) & np.isfinite(a)
+                        p, q = a[seen], b[seen]
+                        if not np.iscomplexobj(p):
+                            p, q = p.astype(np.float64), q.astype(np.float64)       # no wrap-around in p - q
+                        bad = bool(np.any(np.abs(p - q) > (max_z_error or 0.0) * 1.001 + 1e-6 * np.abs(p)))
+                    else:
+                        bad = a.tobytes() != b.tobytes()
+                    if bad:
+                        raise OptimizerError(f"Output check failed: band {i} differs from the source near column "
+                                             f"{x + size_x // 2}, row {y + size_y // 2}. The output was not saved.")
 
 
 def _check_lerc_nodata(src_path: str, out_path: str) -> None:
@@ -1069,10 +1098,8 @@ def optimize_one_cog(
     mze: float | None = None
     if comp in LERC_NAMES:
         mze = limit
-        if dtype_name.startswith("C"):
-            raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
-        if nbits == 1:
-            raise OptimizerError(f"{comp} COG does not support 1-bit rasters. Use DEFLATE or LZW.")
+        if lerc_refusal(comp, dtype_name, nbits):
+            raise OptimizerError(lerc_refusal(comp, dtype_name, nbits))
         if has_ct and mze > 0.0:
             raise OptimizerError(
                 "Error-bounded LERC (max_z_error > 0) can alter palette class indices; use max_z_error=0 for lossless or DEFLATE."
@@ -1168,6 +1195,7 @@ def optimize_one_cog(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        _check_sample_pixels(work_src, tmp_path, comp, mze)
         if comp in LERC_NAMES and mze > 0:
             _check_lerc_nodata(work_src, tmp_path)
 
@@ -1293,8 +1321,8 @@ def compress_one_geotiff(
         co["ZSTD_LEVEL"] = max(1, min(22, int(zstd_level)))
     elif comp in LERC_NAMES:
         mze = limit
-        if dtype_name.startswith("C"):
-            raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
+        if lerc_refusal(comp, dtype_name, nbits):
+            raise OptimizerError(lerc_refusal(comp, dtype_name, nbits))
         if has_ct and mze > 0.0:
             raise OptimizerError(
                 "Error-bounded LERC (max_z_error > 0) can alter palette class indices; use max_z_error=0 for lossless or DEFLATE."
@@ -1449,6 +1477,7 @@ def compress_one_geotiff(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        _check_sample_pixels(src_path, tmp_path, comp, mze)
         if comp in LERC_NAMES and mze > 0:
             _check_lerc_nodata(src_path, tmp_path)
 

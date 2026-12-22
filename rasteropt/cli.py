@@ -17,7 +17,18 @@ import subprocess
 import sys
 import tempfile
 
-from . import __version__, app, cog_base, common, compress, engine
+from . import __version__, app, cog_base, common, compress, engine, report
+
+
+def _report_path(text):
+    if text == "-":
+        return text
+    if os.path.splitext(text)[1].lower() not in report.FORMATS:
+        raise argparse.ArgumentTypeError("the report file must end with .json or .csv")
+    path = os.path.abspath(text)
+    if not os.path.isdir(os.path.dirname(path)):
+        raise argparse.ArgumentTypeError("no such folder: {}".format(os.path.dirname(path)))
+    return path
 
 
 def _add_common_io(p, default_suffix):
@@ -31,6 +42,11 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--cache-mb", type=int, default=0, help="GDAL cache MB (0 = Auto streaming).")
     p.add_argument("--files-at-once", default="auto", help="Parallel small files: auto, 1, 2, 4.")
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
+    p.add_argument("--dry-run", action="store_true",
+                   help="Write nothing: print the output name, codec and estimated size of each raster.")
+    p.add_argument("--report", type=_report_path, metavar="FILE",
+                   help="Also save the result of each raster as FILE.json or FILE.csv. A single dash (-) prints the "
+                        "JSON to standard output and the log to standard error.")
 
 
 _MAX_ERROR_HELP = ("LERC max error per pixel (0 = lossless). With a unit, such as 1cm or 0.05ft, it is converted to the "
@@ -141,7 +157,9 @@ def _split_inputs(items):
     return files, folders
 
 
-def _run_worker(eng, cfg):
+def _run_worker(eng, cfg, rows=None, log=None):
+    """Run a batch in the GDAL environment and print its log. ``rows`` collects the result of each raster."""
+    log = log or sys.stdout
     tmp = tempfile.mkdtemp(prefix="rasteropt_cli_")
     cfg_path = os.path.join(tmp, "config.json")
     try:
@@ -153,12 +171,60 @@ def _run_worker(eng, cfg):
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             tag, _, rest = line.partition("|")
             if tag == "L":
-                print(rest, flush=True)
+                print(rest, flush=True, file=log)
+            elif tag == "R" and rows is not None:
+                rows.append(json.loads(rest))
             elif tag not in ("P", "F", "S", "R", "D"):
-                print(line, flush=True)
+                print(line, flush=True, file=log)
         return proc.wait()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _estimate(eng, cfg):
+    """The size estimate the app shows, with the output names. Returns (rows, error)."""
+    tmp = tempfile.mkdtemp(prefix="rasteropt_cli_")
+    try:
+        p = os.path.join(tmp, "req.json")
+        with open(p, "w", encoding="utf-8") as fh:
+            json.dump(dict(cfg, plan_outputs=True), fh)
+        cmd, env = engine.worker_cmd(eng, "--estimate", p)
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env, encoding="utf-8")
+        for ln in res.stdout.splitlines():
+            if ln.startswith("@@ESTIMATE@@"):
+                data = json.loads(ln[len("@@ESTIMATE@@"):])
+                return data.get("files") or [], data.get("error")
+        return [], (res.stderr or res.stdout or "the estimate returned nothing").strip()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _dry_run(eng, cfg, log):
+    """Print what a run would write. Returns (report rows, exit code)."""
+    found, error = _estimate(eng, cfg)
+    if error:
+        print("Error: {}".format(error), file=sys.stderr)
+        return [], 2
+    rows = [report.plan_row(r) for r in found]
+    print("Dry run: nothing is written. Sizes are estimates from sample tiles.", file=log)
+    for src, r in zip(found, rows):
+        name = os.path.basename(r["input"])
+        if r["status"] == "would write":
+            print("[OK]   {} -> {}  |  {}{}  |  {} -> about {} ({}{:.0f}%)".format(
+                name, r["output"], r["codec"],
+                " (max error {:g})".format(r["max_error"]) if r["max_error"] else "",
+                common.fmt_bytes(r["source_bytes"]), common.fmt_bytes(r["output_bytes"]),
+                "-" if r["saved_percent"] >= 0 else "+", abs(r["saved_percent"])), file=log)
+            for note in src.get("notes") or []:
+                print("       {}".format(note), file=log)
+        else:
+            print("[{}] {}: {}".format("SKIP" if r["status"] == "skip" else "ERR ", name, r["error"]), file=log)
+    good = [r for r in rows if r["status"] == "would write"]
+    print("{} of {} rasters would be written: {} -> about {}".format(
+        len(good), len(rows), common.fmt_bytes(sum(r["source_bytes"] for r in good)),
+        common.fmt_bytes(sum(r["output_bytes"] for r in good))), file=log)
+    failed = sum(r["status"] == "would fail" for r in rows)
+    return rows, 0 if not failed else 3 if failed < len(rows) else 1
 
 
 def main(argv=None):
@@ -237,4 +303,23 @@ def main(argv=None):
         cfg = dict(base, mode="compress", zlevel=args.level, zstd_level=args.level, predictor=args.predictor,
                    tiled=not args.no_tile, bigtiff=args.bigtiff, overviews=args.overviews,
                    ovr_resampling=args.ovr_resampling, keep_smaller=args.keep_smaller)
-    return _run_worker(eng, cfg)
+
+    log = sys.stderr if args.report == "-" else sys.stdout
+    if args.dry_run:
+        rows, code = _dry_run(eng, cfg, log)
+    else:
+        found = []
+        code = _run_worker(eng, cfg, found, log)
+        rows = [report.run_row(r) for r in sorted(found, key=lambda r: r.get("index") or 0)]
+    if args.report:
+        result = report.build(rows, cfg, (eng.get("info") or {}).get("gdal"), code, dry_run=args.dry_run)
+        if args.report == "-":
+            sys.stdout.write(report.as_text(result, ".json"))
+        else:
+            try:
+                report.write(result, args.report)
+            except OSError as exc:
+                print("Error: the report was not saved: {}".format(exc), file=sys.stderr)
+                return code or 3
+            print("Report: {}".format(args.report), file=log)
+    return code

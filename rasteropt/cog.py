@@ -26,7 +26,7 @@ from .cog_options import cog_creation_options, cog_predictor
 from .cog_helpers import HelperMixin
 from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
-                     file_size_bytes, fmt_bytes, gather_inputs, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
+                     file_size_bytes, fmt_bytes, gather_inputs, lerc_refusal, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
                      max_error_setting, max_error_text, route_codec, FILE_UNITS)
 from .compress import replace_output
 
@@ -340,7 +340,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                        mode='cog', status=status, elapsed=elapsed,
                        out_mb=out_mb, src_mb=self._file_mb(input_path),
                        input=input_path, output=out_path,
-                       compression=info.get('compression'),
+                       compression=info.get('compression'), max_z_error=info.get('max_z_error'),
                        verified=bool(info.get('verified')) and status == 'OK',
                        **compute_savings(src_bytes, file_size_bytes(out_path)
                                          if status == 'OK' else src_bytes))
@@ -555,6 +555,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             feedback.pushInfo('        (to write lossless LERC anyway, turn on "Keep LERC" under Advanced codecs)')
             compress = swap
             level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
+        refusal = lerc_refusal(compress, dtype_nm, nbits)
+        if refusal:
+            raise COGError(refusal)
         # land cover and masks saved without a palette: averaging would write codes that do not exist
         wants_auto = (build_ovr and resampling == 'AUTO') or bool(resample and resample['method'] == 'AUTO')
         classes = wants_auto and nbits != 1 and verify.class_like(src_ds)
@@ -916,6 +919,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
 
         feedback.pushInfo('  COG opts : {}'.format('  '.join(opts)))
+        if alpha_suspect and compress in LERC_NAMES:
+            feedback.pushInfo(verify.alpha_warning(n_bands, alpha_detail, compress))
 
         # ── Step 3: write COG ─────────────────────────────────────────────────
         step_n = '3' if build_ovr else '2'
@@ -981,8 +986,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             '.{}.ro_tmp_{}_{}.tif'.format(stem, os.getpid(), threading.get_ident()))
         expected = verify.snapshot(src_ds)
         alpha_to_mask = compress == 'JPEG' and alpha_last
-        # kept open for the NoData check after the write; None when the check is not needed
-        nodata_src = src_ds if verify.needs_nodata_check(src_ds, compress, max_z_error) else None
+        check_src = src_ds              # kept open to compare pixels after the write
+        check_nodata = verify.needs_nodata_check(src_ds, compress, max_z_error)
         cog_drv = gdal.GetDriverByName('COG')
         try:
             result = cog_drv.CreateCopy(
@@ -991,7 +996,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 callback=self._write_progress(tmp_out, feedback))
         except Exception:
             # don't leave the temporary source .ovr / output behind on failure/cancel
-            src_ds = nodata_src = None
+            src_ds = check_src = None
             self._remove_all(cleanup, feedback)
             self._remove_tmp_output(tmp_out)
             if feedback.isCanceled():
@@ -1090,22 +1095,26 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 feedback.pushInfo('  Check    : {}'.format(wmsg))
             if errors:
                 raise COGError('Output check failed - ' + '; '.join(errors))
-            if nodata_src is not None:
+            wrong = verify.sample_differs(check_src, tmp_out, compress, max_z_error, feedback.isCanceled)
+            if wrong:
+                raise COGError('Output check failed - {}. The output was not saved.'.format(wrong))
+            moved = None
+            if check_nodata and not feedback.isCanceled():
                 self._stage(feedback, 'Checking NoData pixels')
-                moved = verify.nodata_changed(nodata_src, tmp_out, feedback.isCanceled)
-                nodata_src = None
-                if feedback.isCanceled():
-                    raise COGError('Cancelled by user during the output check.')
-                if moved:
-                    raise verify.NoDataChanged(moved)
-            feedback.pushInfo('  Check    : size, bands, data type, georeferencing and NoData value match{}'.format(
-                ' (alpha -> mask)' if alpha_to_mask else ''))
+                moved = verify.nodata_changed(check_src, tmp_out, feedback.isCanceled)
+            check_src = None
+            if feedback.isCanceled():
+                raise COGError('Cancelled by user during the output check.')
+            if moved:
+                raise verify.NoDataChanged(moved)
+            feedback.pushInfo('  Check    : size, bands, data type, georeferencing and NoData value match{}; '
+                              'sample pixels match'.format(' (alpha -> mask)' if alpha_to_mask else ''))
             timings['check'] = time.time() - t_check
             self._step_done(feedback, 'Check', timings['check'])
 
             replace_output(tmp_out, output_path)
         except Exception:
-            nodata_src = None           # Windows: an open file cannot be deleted
+            check_src = None            # Windows: an open file cannot be deleted
             self._remove_tmp_output(tmp_out)
             self._remove_all(cleanup, feedback)
             raise
@@ -1145,5 +1154,6 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                                       for v, k in share[:4]))
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(
             out_mb, ratio, src_mb))
-        return dict(compression=compress, verified=True)
+        return dict(compression=compress, verified=True,
+                    max_z_error=max_z_error if compress in LERC_NAMES else None)
 

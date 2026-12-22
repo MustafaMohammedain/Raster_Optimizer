@@ -144,7 +144,7 @@ def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha
     if has_color_table or nbits == 1:
         return "DEFLATE"
     if dtype_name in ("Float16", "Float32", "Float64"):
-        if lossy and not lossless_only:
+        if lossy and not lossless_only and dtype_name != "Float16":       # LERC has no Float16
             return "LERC_DEFLATE"
         return "ZSTD" if zstd_ok else "DEFLATE"
     if not lossless_only and dtype_name == "Byte" and (band_count == 3 or (band_count == 4 and alpha_last)):
@@ -222,6 +222,18 @@ def max_error_setting(cfg):
 
 LERC_FAMILY = ("LERC", "LERC_DEFLATE", "LERC_ZSTD")
 FLOAT_TYPES = ("Float16", "Float32", "Float64")
+# What LERC can store. For any other type GDAL (3.8 and 3.13) prints an error, writes a file of zeros and
+# still returns a dataset, so the engines must refuse before writing.
+LERC_DTYPES = ("Byte", "Int8", "UInt16", "Int16", "UInt32", "Int32", "Float32", "Float64")
+
+
+def lerc_refusal(codec, dtype_name, nbits=None):
+    """Why ``codec`` cannot hold a raster of this data type and NBITS, or None."""
+    packed = nbits is not None and nbits not in (8, 16, 32, 64)         # 1-bit masks, 12-bit sensor data
+    if str(codec).upper() not in LERC_FAMILY or (dtype_name in LERC_DTYPES and not packed):
+        return None
+    return "LERC cannot store {} data (only full 8 to 32-bit integers, Float32 and Float64). Use ZSTD or DEFLATE.".format(
+        "{}-bit".format(nbits) if packed else "complex" if str(dtype_name).startswith("C") else dtype_name)
 
 
 def lossless_lerc_swap(compress, max_z_error, dtype_name, zstd_ok=True, keep_lerc=False):
