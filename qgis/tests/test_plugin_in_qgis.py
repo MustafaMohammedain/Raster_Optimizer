@@ -145,7 +145,8 @@ def check_interface(plugin, iface, processing):
     titles = []
     for alg_id in ["rasteroptimizer:" + i for i in ("optimizecog", "compressgeotiff", "inspect", "codecadvisor")]:
         dlg = processing.createAlgorithmDialog(alg_id)
-        titles.append(dlg.windowTitle() if dlg is not None else None)
+        # QGIS 4.4 shows the tool in a widget without a window title of its own, so ask which tool it holds
+        titles.append(dlg.algorithm().displayName() if dlg is not None else None)
         if dlg is not None:
             dlg.deleteLater()
     check("the tool dialogs open", titles == order, titles)
