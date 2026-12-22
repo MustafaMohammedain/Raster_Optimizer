@@ -22,8 +22,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, tiles, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, tiles, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, tiles, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, tiles, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
@@ -200,4 +200,18 @@ def run_dryrun(cfg_path):
     except Exception as exc:
         out = dict(error=str(exc) or exc.__class__.__name__)
     _emit("@@DRYRUN@@", out)
+    return 0
+
+
+def run_compare(cfg_path):
+    reconfigure_utf8()
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        req = json.load(fh)
+    try:
+        _load_gdal()
+        from . import compare
+        out = compare.compare(req["first"], req["second"], req.get("difference"))
+    except Exception as exc:
+        out = dict(error=str(exc) or exc.__class__.__name__)
+    _emit("@@COMPARE@@", out)
     return 0

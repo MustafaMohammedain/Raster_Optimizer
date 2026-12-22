@@ -145,6 +145,13 @@ def build_parser():
     pi.add_argument("inputs", nargs="+", help="Raster files to inspect.")
     pi.add_argument("--json", action="store_true", help="Print raw JSON output.")
 
+    # Compare
+    px = sub.add_parser("compare", help="Compare two rasters pixel by pixel, such as a source and its output.")
+    px.add_argument("first", help="First raster, such as the source.")
+    px.add_argument("second", help="Second raster, such as the optimized output.")
+    px.add_argument("--difference", default="", metavar="FILE.tif", help="Also write second minus first as a GeoTIFF.")
+    px.add_argument("--json", action="store_true", help="Print raw JSON output.")
+
     # Benchmark
     pb = sub.add_parser("bench", help="Codec Advisor (--kind trial) or Read Speed Test (--kind speed).")
     pb.add_argument("input", help="Sample raster file.")
@@ -193,24 +200,58 @@ def _run_worker(eng, cfg, rows=None, log=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _estimate(eng, cfg):
-    """The size estimate the app shows, with the output names. Returns (rows, error)."""
+def _ask(eng, flag, marker, request):
+    """One question to the GDAL environment, answered as a dict (with "error" when it failed)."""
     tmp = tempfile.mkdtemp(prefix="rasteropt_cli_")
     try:
         p = os.path.join(tmp, "req.json")
         with open(p, "w", encoding="utf-8") as fh:
-            json.dump(dict(cfg, plan_outputs=True), fh)
-        cmd, env = engine.worker_cmd(eng, "--estimate", p)
+            json.dump(request, fh)
+        cmd, env = engine.worker_cmd(eng, flag, p)
         res = subprocess.run(cmd, capture_output=True, text=True, env=env, encoding="utf-8")
         for ln in res.stdout.splitlines():
-            if ln.startswith("@@ESTIMATE@@"):
-                data = json.loads(ln[len("@@ESTIMATE@@"):])
-                for note in data.get("notes") or []:
-                    print(note, file=sys.stderr)
-                return data.get("files") or [], data.get("error")
-        return [], (res.stderr or res.stdout or "the estimate returned nothing").strip()
+            if ln.startswith(marker):
+                return json.loads(ln[len(marker):])
+        return dict(error=(res.stderr or res.stdout or "GDAL returned nothing").strip())
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _compare(eng, args):
+    """Exit code 0: identical, 1: they differ, 2: they cannot be compared."""
+    for p in (args.first, args.second):
+        if not os.path.isfile(p):
+            print("Error: not found: {}".format(p), file=sys.stderr)
+            return 2
+    res = _ask(eng, "--compare", "@@COMPARE@@", dict(
+        first=os.path.abspath(args.first), second=os.path.abspath(args.second),
+        difference=os.path.abspath(args.difference) if args.difference else ""))
+    if res.get("error"):
+        print("Error: {}".format(res["error"]), file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print("Identical" if res["identical"] else "Different")
+        for b in res["bands"]:
+            print("Band {}: {:,} pixels compared, {:g}% changed, largest difference {:g}{}{}, mean {:.4g}, RMSE {:.4g}{}".format(
+                b["band"], b["compared"], b["changed_percent"], b["max_difference"], " " + b["unit"] if b["unit"] else "",
+                " at column {}, row {}".format(*b["max_at"]) if b["max_at"] else "", b["mean_difference"], b["rmse"],
+                "; NoData moved: {:,} pixels".format(b["only_in_first"] + b["only_in_second"])
+                if b["only_in_first"] or b["only_in_second"] else ""))
+        if res["bands_first"] != res["bands_second"]:
+            print("Bands: {} and {}".format(res["bands_first"], res["bands_second"]))
+        if res["difference_raster"]:
+            print("Difference: {}".format(res["difference_raster"]))
+    return 0 if res["identical"] else 1
+
+
+def _estimate(eng, cfg):
+    """The size estimate the app shows, with the output names. Returns (rows, error)."""
+    data = _ask(eng, "--estimate", "@@ESTIMATE@@", dict(cfg, plan_outputs=True))
+    for note in data.get("notes") or []:
+        print(note, file=sys.stderr)
+    return data.get("files") or [], data.get("error")
 
 
 def _dry_run(eng, cfg, log):
@@ -281,6 +322,9 @@ def main(argv=None):
             return 1
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    if args.cmd == "compare":
+        return _compare(eng, args)
 
     if args.cmd == "bench":
         cfg = dict(mode="bench", bench=args.kind, path=os.path.abspath(args.input),

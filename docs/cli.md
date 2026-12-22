@@ -16,6 +16,7 @@ it finds that has the COG driver and passes a write test.
 | `cog` | Writes Cloud Optimized GeoTIFFs |
 | `compress` | Writes compressed GeoTIFFs |
 | `inspect` | Prints a raster's properties and its COG check |
+| `compare` | Compares two rasters pixel by pixel, such as a source and its output |
 | `bench` | Tests codecs on a sample of a raster, or measures read speed |
 
 `python -m rasteropt --cli <command> --help` prints the options of each command.
@@ -133,6 +134,22 @@ Prints one line per raster:
 The fields are: the COG check, the file name, its size in pixels, bands and data type, file size,
 compression, and overview levels. `--json` prints the full result, including the coordinate system,
 the extents and the health notes.
+
+## `compare`
+
+```powershell
+python -m rasteropt --cli compare source.tif output.tif [--difference FILE.tif] [--json]
+```
+
+Reads both rasters in full and prints, for each band, how many pixels changed, the largest difference and where
+it is, the mean difference, the RMSE, and how many NoData pixels moved. `--difference` also writes the second
+raster minus the first as a GeoTIFF. The two rasters need the same size and grid. Exit code `0`: identical, `1`: they
+differ, `2`: they cannot be compared.
+
+```
+Different
+Band 1: 13,046,544 pixels compared, 97.6325% changed, largest difference 0.0100098 at column 172, row 0, mean 0.004916, RMSE 0.005725
+```
 
 ## `bench`
 
