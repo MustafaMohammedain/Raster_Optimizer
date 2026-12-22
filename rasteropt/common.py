@@ -74,7 +74,17 @@ def fmt_time(seconds):
     return "{}h {:02d}m {:02d}s".format(h, m, rem)
 
 
+_virtual_sizes = {}
+
+
+def set_virtual_size(path, n_bytes):
+    """The size to report for a VRT that stands for other files (a mosaic, a tile of a split raster)."""
+    _virtual_sizes[path_key(path)] = int(n_bytes)
+
+
 def file_size_bytes(path):
+    if _virtual_sizes and path and path_key(path) in _virtual_sizes:
+        return _virtual_sizes[path_key(path)]
     try:
         return os.path.getsize(path)
     except (OSError, TypeError, ValueError):

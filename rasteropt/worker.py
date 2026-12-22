@@ -13,6 +13,7 @@ are read; nothing here writes one (see inspector._KeepAuxXml).
 """
 import json
 import os
+import shutil
 import sys
 import traceback
 
@@ -21,8 +22,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, tiles, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, prepare, tiles, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
@@ -46,9 +47,12 @@ def run_worker(cfg_path):
             fb.push_info('Open the GDAL engine window to select or install GDAL.')
             fb.done(0, 0)
             return 2
-        from . import bench, cog, compress
-        known = (cog.COGError, compress.CompressError, bench.BenchError)
+        from . import bench, cog, compress, tiles
+        known = (cog.COGError, compress.CompressError, bench.BenchError, tiles.TilesError)
+        folder = None
         try:
+            if mode != "bench":
+                cfg, folder = tiles.expand(cfg, fb.push_info)
             if mode == "compress":
                 ok, count, skipped = compress.RasterCompressor().run(cfg, fb)
             elif mode == "bench":
@@ -63,6 +67,9 @@ def run_worker(cfg_path):
             fb.push_info("UNEXPECTED ERROR:\n" + traceback.format_exc())
             fb.done(0, 0)
             return 2
+        finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
         fb.done(ok, count, skipped)
         if fb.failed and (ok or skipped):
             return 3            # finished, but some files failed
@@ -166,8 +173,16 @@ def run_estimate(cfg_path):
         req = json.load(fh)
     try:
         _load_gdal()
-        from . import estimator
-        out = estimator.estimate_output(req)
+        from . import estimator, tiles
+        notes = []
+        req, folder = tiles.expand(req, notes.append)
+        try:
+            out = estimator.estimate_output(req)
+        finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+        if notes:
+            out["notes"] = notes
     except Exception as exc:
         out = dict(error=str(exc) or exc.__class__.__name__)
     _emit("@@ESTIMATE@@", out)

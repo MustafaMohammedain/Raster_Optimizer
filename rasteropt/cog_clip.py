@@ -7,6 +7,7 @@ import tempfile
 import time
 import uuid
 
+from . import verify
 from .cog_base import LOSSY, COGError
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
@@ -336,6 +337,8 @@ class ClipMixin:
                     format='GTiff', srcWin=win, creationOptions=list(tmp_co),
                     callback=self._progress_cb, callback_data=feedback))
             ok = ds is not None
+            if ok:
+                verify.keep_units(src_ds, ds)
             ds = None
         except Exception:
             ok = False
@@ -360,6 +363,7 @@ class ClipMixin:
             outputBounds=(gt[0], gt[3] + h * gt[5], gt[0] + w * gt[1], gt[3]), xRes=gt[1], yRes=-gt[5]))
         if ds is None:
             return gdal.Open(retiled), None
+        verify.keep_units(src_ds, ds)
         return ds, vrt
 
     @staticmethod
@@ -528,6 +532,7 @@ class ClipMixin:
                     noData=nodata, callback=self._progress_cb, callback_data=feedback))
             if out is None:
                 raise RuntimeError('crop returned nothing')
+            verify.keep_units(src_ds, out)
             out = None
             feedback.pushInfo('  Clip crop : {}'.format(self._fmt_time(time.time() - t_c)))
             t_c = time.time()

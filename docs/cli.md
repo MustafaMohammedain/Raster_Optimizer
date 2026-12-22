@@ -44,6 +44,12 @@ it finds that has the COG driver and passes a write test.
 | `--single-thread` | Do not use several CPU cores inside GDAL |
 | `--cache-mb N` | GDAL cache in MB. `0` = automatic (streaming) |
 | `--files-at-once N` | Process small files in parallel: `auto`, `1`, `2` or `4` |
+| `--mosaic NAME` | Merge all inputs into one output called `NAME`. The rasters must share the pixel grid, bands, data type and NoData value; the last one is on top, without blending. Needs `-o` |
+| `--split PIXELS` | Write each raster (or the mosaic) as a grid of outputs up to `PIXELS` wide and high, named `_r01_c01` and so on. Needs `-o` |
+| `--bands LIST` | Pick and reorder bands, for example `4,3,2` |
+| `--drop-opaque-alpha` | Leave out an alpha band that is 255 everywhere |
+| `--to-8bit [percent\|minmax]` | Scale each band to 8 bits for viewing: from the 2nd to the 98th percentile (default), or from minimum to maximum |
+| `--set-nodata VALUE` | Give every raster this NoData value. Pixels that hold the old value are rewritten; a value that real data already uses is refused |
 | `--nodata-mask` | JPEG / WebP: store NoData as an exact on/off mask instead of a pixel value, so the edges stay clean |
 | `--sparse` | Do not write empty tiles (`SPARSE_OK=TRUE`) |
 | `-c, --compression CODEC` | `DEFLATE`, `ZSTD`, `LZW`, `JPEG`, `WEBP`, `LERC`, `LERC_DEFLATE` or `LERC_ZSTD` |

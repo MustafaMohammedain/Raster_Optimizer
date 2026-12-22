@@ -5,6 +5,8 @@ Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.work
 import os
 import time
 
+from .common import file_size_bytes
+
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
 
@@ -113,10 +115,7 @@ class HelperMixin:
 
     @staticmethod
     def _file_mb(path):
-        try:
-            return os.path.getsize(path) / (1024.0 * 1024.0)
-        except OSError:
-            return 0.0
+        return file_size_bytes(path) / (1024.0 * 1024.0)
 
     def _step_done(self, feedback, label, secs):
         """Log how long one step of a file took, right when it ends."""

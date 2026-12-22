@@ -32,6 +32,7 @@ def snapshot(ds):
         srs_wkt=srs.ExportToWkt() if srs is not None else None,
         gt=tuple(gt) if gt else None,
         nodata=[b.GetNoDataValue() for b in bands],
+        units=[b.GetUnitType() or '' for b in bands],
         alpha_last=bool(bands) and bands[-1].GetColorInterpretation() == gdal.GCI_AlphaBand,
     )
 
@@ -261,6 +262,17 @@ def nodata_as_mask(ds):
         ' / '.join('{:g}'.format(v) for v in dict.fromkeys(values)))
 
 
+def keep_units(src, dst):
+    """Give the bands of ``dst`` the units and names of ``src`` (same bands). GDAL 3.8 and 3.13 drop the
+    unit when Translate crops, and in BuildVRT; a DEM in feet would then be read as metres."""
+    for i in range(1, min(src.RasterCount, dst.RasterCount) + 1):
+        a, b = src.GetRasterBand(i), dst.GetRasterBand(i)
+        if a.GetUnitType() and not b.GetUnitType():
+            b.SetUnitType(a.GetUnitType())
+        if a.GetDescription() and not b.GetDescription():
+            b.SetDescription(a.GetDescription())
+
+
 class NoDataChanged(Exception):
     """Lossy LERC moved NoData pixels off the NoData value (see ``nodata_changed``)."""
 
@@ -430,6 +442,8 @@ def compare(expected, path, alpha_to_mask=False, mask_expected=False):
             if want_nd is not None and not _same_number(float(want_nd), float(got_nd)):
                 errors.append("NoData value of band {} changed: {} -> {}".format(i + 1, want_nd, got_nd))
                 break
+        if any(a and not b for a, b in zip(expected["units"], got["units"])):
+            warnings.append("the unit of the values ({}) was lost".format(next(u for u in expected["units"] if u)))
         if (alpha_to_mask or mask_expected) and got["bands"]:
             if not ds.GetRasterBand(1).GetMaskFlags() & gdal.GMF_PER_DATASET:
                 errors.append("transparency mask is missing ({} was not converted)".format(

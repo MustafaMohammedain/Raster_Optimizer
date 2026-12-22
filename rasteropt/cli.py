@@ -42,6 +42,10 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--cache-mb", type=int, default=0, help="GDAL cache MB (0 = Auto streaming).")
     p.add_argument("--files-at-once", default="auto", help="Parallel small files: auto, 1, 2, 4.")
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
+    p.add_argument("--mosaic", default="", metavar="NAME",
+                   help="Merge all inputs into one output called NAME (same grid, last raster on top, no blending). Needs -o.")
+    p.add_argument("--split", type=int, default=0, metavar="PIXELS",
+                   help="Write each raster (or the mosaic) as a grid of outputs up to PIXELS wide and high. Needs -o.")
     p.add_argument("--bands", default="", metavar="LIST", help="Pick and reorder bands, for example 3,2,1.")
     p.add_argument("--drop-opaque-alpha", action="store_true", help="Leave out an alpha band that is 255 everywhere.")
     p.add_argument("--to-8bit", choices=prepare.SCALE_MODES, nargs="?", const="percent", default="",
@@ -201,6 +205,8 @@ def _estimate(eng, cfg):
         for ln in res.stdout.splitlines():
             if ln.startswith("@@ESTIMATE@@"):
                 data = json.loads(ln[len("@@ESTIMATE@@"):])
+                for note in data.get("notes") or []:
+                    print(note, file=sys.stderr)
                 return data.get("files") or [], data.get("error")
         return [], (res.stderr or res.stdout or "the estimate returned nothing").strip()
     finally:
@@ -297,7 +303,7 @@ def main(argv=None):
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
         blocksize=args.blocksize, sparse_tiles=args.sparse, nodata_mask=args.nodata_mask,
-        bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
+        mosaic_name=args.mosaic, split_px=args.split, bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )
     if args.cmd == "cog":
