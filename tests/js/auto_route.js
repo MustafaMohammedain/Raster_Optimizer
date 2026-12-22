@@ -12,20 +12,32 @@ const ctx = {
 vm.createContext(ctx);
 const src = ['01-core', '02-util', '03-nav', '04-form', '05-queue', '06-run'].map(f => fs.readFileSync(W + f + '.js', 'utf8')).join('\n')
   + `;for (const f of ['syncFormToDom','renderQueue','scheduleSaveForm','markDryRunStale','scheduleClipCheck']) globalThis[f] = () => {};
-  globalThis.T = { S, PRESETS, effectiveCfg, routedCodecFor, fileIssues, queuePlan, activePreset, applyPreset, switchMode };`;
+  globalThis.T = { S, PRESETS, effectiveCfg, routedCodecFor, fileIssues, queuePlan, activePreset, applyPreset, switchMode, withMzeUnit, heightUnitNote, fkey };`;
 vm.runInContext(src, ctx);
-const { S, PRESETS, effectiveCfg, routedCodecFor, fileIssues, queuePlan, activePreset, applyPreset, switchMode } = ctx.T;
+const { S, PRESETS, effectiveCfg, routedCodecFor, fileIssues, queuePlan, activePreset, applyPreset, switchMode, withMzeUnit, heightUnitNote } = ctx.T;
 const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
 const inf = o => ({ ok: true, width: 100, height: 100, bands: 1, dtype: 'Byte', nbits: null, nodata: null, ...o });
 const msgs = (i, f) => fileIssues(i, null, { ...S.form, ...f }).map(x => x.msg);
 const auto = q => ({ auto_route: true, quality_mode: q });
 
 // 1. the hidden max error never reaches Auto-route
-S.form.max_z_error = 0.5;
-ok(effectiveCfg({}, { ...S.form, ...auto('lossy') }).max_z_error === 0.01, 'Auto-route + Lossy sends 1 cm, not a leftover 0.5');
+Object.assign(S.form, { max_z_error: 0.5, max_z_error_unit: 'file' });
+const sent = effectiveCfg({}, { ...S.form, ...auto('lossy') });
+ok(sent.max_z_error === 1 && sent.max_z_error_unit === 'cm', 'Auto-route + Lossy sends 1 cm, not a leftover 0.5');
 ok(effectiveCfg({}, { ...S.form, ...auto('lossless') }).max_z_error === 0, 'Auto-route + Lossless sends 0');
-ok(effectiveCfg({}, { ...S.form, auto_route: false }).max_z_error === 0.5, 'a codec picked by hand keeps its max error');
-S.form.max_z_error = 0;
+const own = effectiveCfg({}, { ...S.form, auto_route: false });
+ok(own.max_z_error === 0.5 && own.max_z_error_unit === 'file', 'a codec picked by hand keeps its max error and unit');
+Object.assign(S.form, { max_z_error: 0, max_z_error_unit: 'cm' });
+
+// the unit: settings saved before there was one were in the raster's own units
+ok(withMzeUnit({ max_z_error: 0.01 }).max_z_error_unit === 'file', 'an old saved 0.01 stays in the raster\'s units');
+ok(withMzeUnit({ max_z_error: 1, max_z_error_unit: 'cm' }).max_z_error_unit === 'cm', 'a saved unit is kept');
+const dem = (path, unit, unit_metres) => { S.files.push({ path }); S.finfo[ctx.T.fkey(path)] = { ok: true, dtype: 'Float32', unit, unit_metres }; };
+const cm = { max_z_error: 1, max_z_error_unit: 'cm' };
+dem('a.tif', 'metre', 1); ok(heightUnitNote(cm) === '', 'metres need no note');
+dem('b.tif', 'US survey foot', 1200 / 3937); ok(/0\.0328 US survey foot/.test(heightUnitNote(cm)), 'feet: the converted number is shown');
+dem('c.tif', null, null); ok(/metres assumed/.test(heightUnitNote(cm)), 'no height unit in a file: it says so');
+S.files.length = 0; S.finfo = {};
 
 // 2. the 4th-band choice changes the routed codec, as in the engine
 const rgba = inf({ bands: 4, alpha_last: true, alpha_suspect: false });

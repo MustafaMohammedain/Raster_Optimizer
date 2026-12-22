@@ -309,7 +309,7 @@ function buildAuditReportHtml() {
     <div class="card-h"><span>Applied Processing Profile</span></div>
     <div class="card-b kv">
       <div><span>Pipeline</span><b>${esc(modeLbl)}</b></div>
-      <div><span>Compression</span><b>${cfg.auto_route ? 'Auto-route by data type' : esc(cfg.compression) + (LERC.has(cfg.compression) ? ` (MAX_Z_ERROR=${esc(cfg.max_z_error ?? 0)})` : '')}</b></div>
+      <div><span>Compression</span><b>${cfg.auto_route ? 'Auto-route by data type' : esc(cfg.compression) + (LERC.has(cfg.compression) ? ` (max error ${esc(mzeText(cfg))})` : '')}</b></div>
       <div><span>Tiling &amp; Block Size</span><b>${(cfg.mode === 'cog' || cfg.tiled) ? `${cfg.blocksize} × ${cfg.blocksize} px` : 'Stripped'}</b></div>
       <div><span>Overview Pyramids</span><b>${cfg.overviews ? `Yes (${esc(cfg.resampling)})` : 'None'}</b></div>
       <div><span>Transforms</span><b>${cfg.mode === 'cog' ? ([cfg.pixel_size_enabled && `Pixel ${cfg.pixel_size}`, cfg.clip_enabled && `Clip (${baseName(cfg.clip_path)})`, cfg.mask_black && 'Mask (0,0,0)'].filter(Boolean).join(' · ') || 'None') : 'N/A'}</b></div>

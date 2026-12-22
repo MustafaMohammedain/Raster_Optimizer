@@ -1040,6 +1040,29 @@ def test_lossy_lerc_never_moves_nodata(tmp_path):
     assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
 
 
+def test_max_error_follows_the_height_unit(tmp_path):
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:256, 0:256]
+    metres = 57 + x * 0.01 + rng.normal(0, 0.02, (256, 256))
+    for name, unit, size in (("us", "US survey foot", 1200 / 3937), ("m", "metre", 1.0), ("none", None, 1.0)):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=256, height=256, count=1, dtype="float32",
+                           crs=CRS.from_epsg(32640), transform=Affine(0.05, 0, 600000, 0, -0.05, 2600000)) as dst:
+            dst.write((metres / size).astype(np.float32), 1)
+            if unit:
+                dst.units = (unit,)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            res = write(str(src), str(tmp_path / f"{name}_{write.__name__}.tif"), codec="LERC_DEFLATE",
+                        max_z_error=1, max_z_error_unit="cm")
+            with rasterio.open(src) as a, rasterio.open(res["output"]) as b:
+                err = float(np.abs(a.read(1).astype(float) - b.read(1)).max()) * size
+            assert 0.008 < err <= 0.01 + 1e-5, (name, err)
+            assert any("metres assumed" in n for n in res["notes"]) == (unit is None)
+    with pytest.raises(rio_engine.OptimizerError):
+        rio_engine.optimize_one_cog(str(src), str(tmp_path / "bad.tif"), codec="LERC_DEFLATE", max_z_error=1,
+                                    max_z_error_unit="degC")
+
+
 def test_class_map_without_a_palette_keeps_its_codes(tmp_path):
     rng = np.random.default_rng(5)
     classes = (np.kron(rng.integers(1, 9, (64, 64)), np.ones((16, 16), int)) * 10).astype(np.uint8)

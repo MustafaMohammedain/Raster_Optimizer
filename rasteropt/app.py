@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import APP_TITLE, __version__, engine
+from . import APP_TITLE, __version__, common, engine
 from .common import CREATE_NO_WINDOW, DEFAULT_FILTER, file_size_bytes, fmt_time, gather_inputs
 
 HERE = Path(__file__).resolve().parent
@@ -950,18 +950,15 @@ class AppState:
                             comp, " and libzstd" if comp == "LERC_ZSTD" else ""
                         )
                     )
-                import math
-                raw_mze = cfg.get("max_z_error", 0.0)
-                if raw_mze is None or (isinstance(raw_mze, str) and not raw_mze.strip()):
-                    mze = 0.0
-                else:
-                    try:
-                        mze = float(raw_mze)
-                    except (TypeError, ValueError):
-                        raise AppError("LERC max error must be 0 or greater.")
-                    if not (math.isfinite(mze) and mze >= 0):
-                        raise AppError("LERC max error must be 0 or greater.")
+                try:
+                    mze, unit = common.parse_max_error(cfg.get("max_z_error"))
+                except ValueError:
+                    raise AppError("LERC max error must be 0 or greater.")
+                asked = str(cfg.get("max_z_error_unit") or common.FILE_UNITS)
+                if asked != common.FILE_UNITS and common.metres_per_unit(asked) is None:
+                    raise AppError("Unknown unit for the LERC max error: {}".format(asked))
                 cfg["max_z_error"] = mze
+                cfg["max_z_error_unit"] = unit if unit != common.FILE_UNITS else asked
         if mode == "cog":
             if not info.get("cog"):
                 raise AppError("The selected GDAL has no COG driver (GDAL 3.1+ needed). Use Compress (GeoTIFF) or another GDAL build.")

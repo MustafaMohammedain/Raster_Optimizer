@@ -250,7 +250,7 @@ def _estimate_raster(path, cfg):
     ds = _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
-    from .common import AUTO_LOSSY_MAX_Z_ERROR, LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, route_codec
+    from .common import LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, max_error_setting, route_codec
 
     drv = gdal.GetDriverByName('GTiff')
     drv_opts = (drv.GetMetadataItem('DMD_CREATIONOPTIONLIST') or '') if drv else ''
@@ -261,26 +261,23 @@ def _estimate_raster(path, cfg):
                            zstd_ok='ZSTD' in drv_opts,
                            lossless_only=str(cfg.get('quality_mode') or '').lower() == 'lossless',
                            lossy=str(cfg.get('quality_mode') or '').lower() == 'lossy')
-    swap = lossless_lerc_swap(comp, cfg.get('max_z_error'), dtype, zstd_ok='ZSTD' in drv_opts,
+    mze = verify.lerc_limit(ds4, *max_error_setting(cfg))[0] if comp in LERC_FAMILY else 0.0
+    swap = lossless_lerc_swap(comp, mze, dtype, zstd_ok='ZSTD' in drv_opts,
                               keep_lerc=bool(cfg.get('keep_lossless_lerc')))
     if swap:
         notes.append('{} with max error 0 is written as {} (float data)'.format(comp, swap))
         comp = swap
     bs = int(cfg.get('blocksize') or 512)
     jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
-    try:
-        mze = max(0.0, float(cfg.get('max_z_error') or 0))
-    except (TypeError, ValueError):
-        mze = 0.0
-    if cfg.get('auto_route') and comp in LERC_FAMILY and mze <= 0:
-        mze = AUTO_LOSSY_MAX_Z_ERROR
     if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
         raise EstimateError('Incompatible with JPEG ({}, {} band(s))'.format(dtype, nb))
     if comp == 'WEBP' and (dtype != 'Byte' or info['has_ct'] or nb not in (3, 4)
                            or (nb == 4 and not info['alpha_last'])):
         raise EstimateError('Incompatible with WebP ({}, {} band(s))'.format(dtype, nb))
 
-    alpha = info['alpha_last'] and not verify.alpha_looks_like_data(ds)
+    # As the writers do: a last band marked alpha becomes the mask. Auto-route has already kept JPEG
+    # away from an alpha band that holds data; a codec picked by hand uses it as marked.
+    alpha = info['alpha_last']
     if mode == 'cog':
         level = effort_level(comp, str(cfg.get('effort') or 'balanced'))
         pred = cog_predictor(comp, dtype, has_color_table=info['has_ct'], nbits=info['nbits'])

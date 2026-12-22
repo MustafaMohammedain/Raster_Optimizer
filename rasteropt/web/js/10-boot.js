@@ -51,7 +51,7 @@ function wireEvents() {
     const name = window.prompt('Name this custom preset (e.g. "Drone 5cm WebP"):');
     if (!name || !name.trim()) return;
     const snap = {};
-    for (const k of ['mode','auto_route','quality_mode','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
+    for (const k of ['mode','auto_route','quality_mode','compression','effort','zlevel','zstd_level','jpeg_quality','max_z_error','max_z_error_unit','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','resampling','compress_tiled','compress_blocksize','compress_overviews','compress_resampling','bigtiff','mask_black','pixel_size_enabled','pixel_size','pixel_resampling','sparse_tiles','keep_smaller']) {
       snap[k] = S.form[k];
     }
     try {
@@ -71,7 +71,7 @@ function wireEvents() {
     }
     const chip = e.target.closest('[data-recipe]');
     if (chip && S.recipes[chip.dataset.recipe]) {
-      const rec = S.recipes[chip.dataset.recipe];
+      const rec = withMzeUnit(S.recipes[chip.dataset.recipe]);
       Object.assign(S.form, rec, { type_chosen: true });
       markDryRunStale();
       if (rec.mode === 'cog' && S.view !== 'optimize') setView('optimize');
@@ -89,7 +89,7 @@ function wireEvents() {
         S.form.auto_route = false;
         // a LERC button keeps the side of the Lossless / Lossy switch it was picked from
         if (LERC.has(b.dataset.v)) {
-          if (S.form.quality_mode === 'lossy' && !(Number(S.form.max_z_error) > 0)) S.form.max_z_error = 0.01;
+          if (S.form.quality_mode === 'lossy' && !(Number(S.form.max_z_error) > 0)) Object.assign(S.form, { max_z_error: 1, max_z_error_unit: 'cm' });
           if (S.form.quality_mode === 'lossless') S.form.max_z_error = 0;
         }
       }
@@ -113,7 +113,7 @@ function wireEvents() {
         const anyFloat = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && /^Float/.test(i.dtype || ''); });
         const anyImage = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.dtype === 'Byte'; });
         f.compression = (anyFloat || !anyImage) ? 'LERC_DEFLATE' : 'JPEG';
-        if (LERC.has(f.compression)) f.max_z_error = Number(f.max_z_error) > 0 ? f.max_z_error : 0.01;
+        if (LERC.has(f.compression) && !(Number(f.max_z_error) > 0)) Object.assign(f, { max_z_error: 1, max_z_error_unit: 'cm' });
       }
     }
     markDryRunStale(); syncFormToDom(); scheduleSaveForm(); renderQueue();
@@ -140,14 +140,16 @@ function wireEvents() {
       else if (el.type === 'range' || el.type === 'number' || k === 'blocksize' || k === 'compress_blocksize') {
         S.form[k] = el.value === '' ? '' : Number(el.value);
       } else S.form[k] = el.value;
-      if (['zlevel','zstd_level','jpeg_quality','max_z_error','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
+      // the same error in the other unit, for a raster in metres
+      if (k === 'max_z_error_unit') S.form.max_z_error = Number((Number(S.form.max_z_error || 0) * (el.value === 'cm' ? 100 : 0.01)).toPrecision(12));
+      if (['zlevel','zstd_level','jpeg_quality','max_z_error','max_z_error_unit','keep_lossless_lerc','fourth_band','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
       if (k === 'recursive' || k === 'folder_filter') refreshFolders();
       if (k === 'output_folder' || k === 'same_folder') refreshDisk();
       if (k === 'clip_path') loadVectorInfo(el.value);
       if (['clip_enabled', 'clip_layer', 'clip_where'].includes(k)) scheduleClipCheck();
       syncFormToDom();
       scheduleSaveForm();
-      if (['pixel_size_enabled', 'pixel_size', 'mask_black', 'clip_enabled', 'compression', 'max_z_error', 'keep_lossless_lerc', 'predictor', 'resampling', 'compress_resampling'].includes(k)) renderQueue();
+      if (['pixel_size_enabled', 'pixel_size', 'mask_black', 'clip_enabled', 'compression', 'max_z_error', 'max_z_error_unit', 'keep_lossless_lerc', 'predictor', 'resampling', 'compress_resampling'].includes(k)) renderQueue();
     });
   });
 
@@ -492,7 +494,7 @@ async function boot() {
     S.dialogs = !!init.dialogs;
     S.helpText = init.help || '';
     S.recipes = init.recipes || {};
-    const savedForm = init.form || {};
+    const savedForm = withMzeUnit(init.form) || {};
     Object.assign(S.form, savedForm);
     // One-time v5 migration so batch completion defaults to Sound & notification combined
     if (!savedForm._v5_notify) {

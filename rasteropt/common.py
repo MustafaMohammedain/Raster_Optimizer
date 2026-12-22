@@ -22,8 +22,10 @@ import fnmatch
 import itertools
 import json
 import logging
+import math
 import operator
 import os
+import re
 import sys
 import time
 
@@ -123,7 +125,7 @@ def compute_savings(original_bytes, final_bytes):
 
 
 # ── auto-route ────────────────────────────────────────────────────────────────
-AUTO_LOSSY_MAX_Z_ERROR = 0.01      # Auto-route with Lossy: float rasters get LERC within 1 cm (1 unit / 100)
+AUTO_LOSSY_MAX_Z_ERROR = (1.0, "cm")     # Auto-route with Lossy: float rasters get LERC within 1 cm
 
 
 def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha_last=False, zstd_ok=True,
@@ -144,6 +146,74 @@ def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha
     if not lossless_only and dtype_name == "Byte" and (band_count == 3 or (band_count == 4 and alpha_last)):
         return "JPEG"
     return "ZSTD" if zstd_ok else "DEFLATE"
+
+
+# ── height units ──────────────────────────────────────────────────────────────
+# Metres in one unit, for the names GDAL gives a band's unit type or a vertical CRS unit.
+FILE_UNITS = "file"             # a max error typed in the raster's own numbers
+_UNITS = {}
+for _metres, _names in (
+        (1.0, ("m", "metre", "meter", "metres", "meters")),
+        (0.01, ("cm", "centimetre", "centimeter", "centimetres", "centimeters")),
+        (0.001, ("mm", "millimetre", "millimeter", "millimetres", "millimeters")),
+        (1000.0, ("km", "kilometre", "kilometer", "kilometres", "kilometers")),
+        (0.3048, ("ft", "foot", "feet", "international foot", "international feet", "foot (international)")),
+        (1200.0 / 3937.0, ("us survey foot", "us survey feet", "u.s. survey foot", "u.s. survey feet", "us foot",
+                           "us feet", "survey foot", "survey feet", "ftus", "usft", "us-ft", "us_ft", "foot_us"))):
+    _UNITS.update((_name, _metres) for _name in _names)
+
+
+def metres_per_unit(name):
+    """Metres in one ``name`` ("US survey foot", "ft", "cm" ...), or None when it is not a length we know."""
+    return _UNITS.get(" ".join(str(name or "").split()).lower())
+
+
+def parse_max_error(text):
+    """``"1cm"`` / ``"0.05 ft"`` / ``0.01`` -> (number, unit). Without a unit: ``FILE_UNITS``, the raster's
+    own numbers. Raises ValueError for anything else, a negative or an infinite number."""
+    s = str(0 if text is None else text).strip()
+    m = re.match(r"^([0-9.]+(?:[eE][+-]?[0-9]+)?)\s*([^0-9].*)?$", s) if s else None
+    unit = (m.group(2) or "").strip() if m else ""
+    if s and (m is None or (unit and metres_per_unit(unit) is None)):
+        raise ValueError("a max error is a number of 0 or more, with an optional unit (m, cm, mm, ft, ftUS)")
+    value = float(m.group(1)) if m else 0.0
+    if not math.isfinite(value):
+        raise ValueError("the max error is not a finite number")
+    return value, unit or FILE_UNITS
+
+
+def error_in_raster(value, unit, raster_unit, scale=None):
+    """A max error given in ``unit``, in the numbers the raster stores.
+
+    ``raster_unit`` is the band's height unit; when it is unknown, metres are assumed. That is the safe
+    side: if the heights are really in feet or centimetres, the error is smaller than asked. ``scale``
+    is the band's scale factor (stored number x scale = height)."""
+    metres = None if str(unit or FILE_UNITS).lower() == FILE_UNITS else metres_per_unit(unit)
+    if metres is None:
+        return float(value)
+    limit = float(value) * metres / (metres_per_unit(raster_unit) or 1.0)
+    return limit / abs(scale) if scale else limit
+
+
+def max_error_text(value, unit):
+    """"1 cm", or "0.01 (in the raster's units)"."""
+    return ("{:g} (in the raster's units)".format(value) if str(unit or FILE_UNITS).lower() == FILE_UNITS
+            else "{:g} {}".format(value, unit))
+
+
+def max_error_setting(cfg):
+    """(number, unit) of the LERC max error a job asks for: ``max_z_error`` with ``max_z_error_unit``
+    ("file", or a length unit such as "cm"). Auto-route with Lossy and no error of its own: 1 cm."""
+    try:
+        value, unit = parse_max_error(cfg.get("max_z_error"))
+    except ValueError:
+        value, unit = 0.0, FILE_UNITS
+    if unit == FILE_UNITS:
+        asked = str(cfg.get("max_z_error_unit") or FILE_UNITS).strip()
+        unit = asked if metres_per_unit(asked) is not None else FILE_UNITS
+    if value <= 0 and cfg.get("auto_route") and str(cfg.get("quality_mode") or "").lower() == "lossy":
+        return AUTO_LOSSY_MAX_Z_ERROR
+    return value, unit
 
 
 LERC_FAMILY = ("LERC", "LERC_DEFLATE", "LERC_ZSTD")

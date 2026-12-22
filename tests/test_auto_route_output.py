@@ -41,6 +41,7 @@ make('gray.tif', rgb, None, gdal.GDT_Byte, 'B')
 make('dem_i16.tif', [int(z * 40) for z in dem], None, gdal.GDT_Int16, 'h')
 make('rgbx_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4)
 make('rgba_binary.tif', [rgb, rgb, rgb, binary], None, gdal.GDT_Byte, 'B', 4, alpha=True)
+make('rgba_soft.tif', [rgb, rgb, rgb, [v // 2 + 64 if v else 0 for v in binary]], None, gdal.GDT_Byte, 'B', 4, alpha=True)
 """
 
 READ = r"""
@@ -136,6 +137,16 @@ class TestAutoRouteOutput(unittest.TestCase):
                 _got, _log, row = self._run(name, "cog", fourth_band=choice)
                 self.assertEqual((est["files"][0]["codec"], row["compression"]), (codec, codec))
                 self.assertLess(abs(est["total_est_bytes"] / row["final_bytes"] - 1), 0.15)
+
+    def test_estimate_of_jpeg_with_partial_transparency(self):
+        """JPEG chosen by hand stores an alpha band as a mask even when it holds values between 0 and 255. The
+        estimate encoded it as a 4th image band without YCbCr, about three times too large."""
+        for mode in ("cog", "compress"):
+            cfg = self._cfg("rgba_soft.tif", mode, auto_route=False, compression="JPEG")
+            out = self._worker("--estimate", cfg)
+            est = json.loads([ln for ln in out.splitlines() if ln.startswith("@@ESTIMATE@@")][0][len("@@ESTIMATE@@"):])
+            _got, _log, row = self._run("rgba_soft.tif", mode, auto_route=False, compression="JPEG")
+            self.assertLess(abs(est["total_est_bytes"] / row["final_bytes"] - 1), 0.15, mode)
 
     def test_log_header_names_auto_route(self):
         _got, log, _row = self._run("dem_m9999.tif", "cog")

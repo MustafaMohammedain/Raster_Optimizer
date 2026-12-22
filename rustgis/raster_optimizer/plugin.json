@@ -41,9 +41,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -175,9 +183,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -299,9 +315,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -437,9 +461,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -576,7 +608,7 @@
       "label": "Optimize\nActive (COG)",
       "help": "Convert an open RustGIS raster layer to a verified Cloud Optimized GeoTIFF (to a temporary file by default) and add it to the map.",
       "icon": "buffer",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"pixel_size\"?: \"number\", \"pixel_resampling\"?: \"string\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"max_z_error_unit\"?: \"string\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"pixel_size\"?: \"number\", \"pixel_resampling\"?: \"string\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -594,9 +626,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -706,7 +746,7 @@
       "label": "Compress\nActive",
       "help": "Compress an open RustGIS raster layer to a smaller GeoTIFF with exact codec/predictor settings and optional size guard.",
       "icon": "bookmark",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"max_z_error_unit\"?: \"string\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -724,9 +764,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",

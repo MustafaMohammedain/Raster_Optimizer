@@ -80,7 +80,7 @@ def build_candidates(dtype, nb, has_ct, caps, gdal_ok=True, alpha_last=False, nb
         if is_float:
             out.append(_cand("lerc001", "LERC+ZSTD · ±0.01", "lossy", "LERC_ZSTD",
                              ["COMPRESS=LERC_ZSTD", "MAX_Z_ERROR=0.01"],
-                             dict(compression="LERC_ZSTD", max_z_error=0.01),
+                             dict(compression="LERC_ZSTD", max_z_error=0.01, max_z_error_unit="file"),
                              "Max error 0.01 units (1 cm for metric DEMs)"))
     lossy_ok = is_byte and not has_ct and nbits != 1
     if lossy_ok and nb in (1, 3, 4) and caps.get("JPEG"):

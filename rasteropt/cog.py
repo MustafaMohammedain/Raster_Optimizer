@@ -27,7 +27,7 @@ from .cog_helpers import HelperMixin
 from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
                      file_size_bytes, fmt_bytes, gather_inputs, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
-                     route_codec, AUTO_LOSSY_MAX_Z_ERROR)
+                     max_error_setting, max_error_text, route_codec, FILE_UNITS)
 from .compress import replace_output
 
 # Debug only: nothing is shown unless the host sets up logging.
@@ -65,14 +65,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         multithread   = bool(cfg.get('multithread', True))
         cache_mb      = int(cfg.get('cache_mb', 0))
         jpeg_quality  = int(cfg.get('jpeg_quality', 75))
-        try:
-            max_z_error = max(0.0, float(cfg.get('max_z_error', 0) or 0))
-        except (TypeError, ValueError):
-            max_z_error = 0.0
         quality_mode = str(cfg.get('quality_mode') or '').lower()
-        if auto_route and quality_mode == 'lossy' and max_z_error <= 0:
-            max_z_error = AUTO_LOSSY_MAX_Z_ERROR       # float rasters are routed to LERC within 1 cm
-        self._max_z_error = max_z_error
+        # (number, unit); each raster's own limit is worked out in _process_one
+        self._max_error = max_error = max_error_setting(cfg)
         fourth_band   = str(cfg.get('fourth_band') or 'auto').lower()
         self._fourth_band = fourth_band if fourth_band in verify.FOURTH_BAND_MODES else 'auto'
         effort        = cfg.get('effort') or 'balanced'
@@ -224,16 +219,15 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         feedback.pushInfo('  If exists    : {}'.format(if_exists))
         comp_detail = '' if auto_route else (
             '  (quality {})'.format(jpeg_quality) if compress in LOSSY else
-            '  (MAX_Z_ERROR={:g}{}{})'.format(
-                max_z_error,
-                '' if max_z_error > 0 else ' lossless',
+            '  (max error {}{})'.format(
+                max_error_text(*max_error) if max_error[0] > 0 else '0, lossless',
                 ', effort {}, level {}'.format(effort, level) if level else '')
             if compress in LERC_NAMES else
             '  (effort {}, level {})'.format(effort, level) if level else ''
         )
         feedback.pushInfo('  Compression  : {}{}'.format(
             'Auto-route (a codec for each raster{})'.format(
-                {'lossless': ', all lossless', 'lossy': '; floats: LERC within {:g}'.format(max_z_error)}.get(
+                {'lossless': ', all lossless', 'lossy': '; floats: LERC within ' + max_error_text(*max_error)}.get(
                     quality_mode, '')) if auto_route else compress, comp_detail))
         feedback.pushInfo('  Tile size    : {}'.format(blocksize))
         feedback.pushInfo('  BigTIFF      : {}'.format(bigtiff))
@@ -544,7 +538,12 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         if getattr(getattr(self, '_tl', None), 'no_lossy_lerc', False) and compress in LERC_NAMES:
             compress = 'ZSTD' if getattr(self, '_zstd_ok', False) else 'DEFLATE'
             level = EFFORT_LEVELS.get(compress, {}).get(getattr(self, '_effort', 'balanced'))
-        swap = lossless_lerc_swap(compress, getattr(self, '_max_z_error', 0.0), dtype_nm,
+        max_z_error = 0.0
+        if compress in LERC_NAMES:
+            max_z_error, unit_note = verify.lerc_limit(src_ds, *getattr(self, '_max_error', (0.0, FILE_UNITS)))
+            if unit_note:
+                feedback.pushInfo('  ' + unit_note)
+        swap = lossless_lerc_swap(compress, max_z_error, dtype_nm,
                                   zstd_ok=getattr(self, '_zstd_ok', False),
                                   keep_lerc=getattr(self, '_keep_lossless_lerc', False))
         if swap:
@@ -907,7 +906,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # is about as small as level 9 and up to ~2x faster.
         opts = cog_creation_options(
             compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
-            max_z_error=getattr(self, '_max_z_error', 0.0), blocksize=blocksize,
+            max_z_error=max_z_error, blocksize=blocksize,
             bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
             sparse_tiles=sparse_tiles,
             overviews='none' if not build_ovr else 'force' if use_force else 'ignore',
@@ -982,8 +981,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         expected = verify.snapshot(src_ds)
         alpha_to_mask = compress == 'JPEG' and alpha_last
         # kept open for the NoData check after the write; None when the check is not needed
-        nodata_src = src_ds if verify.needs_nodata_check(
-            src_ds, compress, getattr(self, '_max_z_error', 0.0)) else None
+        nodata_src = src_ds if verify.needs_nodata_check(src_ds, compress, max_z_error) else None
         cog_drv = gdal.GetDriverByName('COG')
         try:
             result = cog_drv.CreateCopy(

@@ -95,7 +95,10 @@ function syncFormToDom() {
   $$('#zstdChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === Number(f.zstd_level)));
   $$('#jqChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === Number(f.jpeg_quality)));
   const mzeNum = Number(f.max_z_error || 0);
-  $$('#mzeChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === mzeNum));
+  $$('#mzeChips button').forEach((b, i) => {
+    b.dataset.val = b.textContent = (f.max_z_error_unit === 'cm' ? [0, 0.1, 1, 10] : [0, 0.001, 0.01, 0.1])[i];
+    b.classList.toggle('on', Number(b.dataset.val) === mzeNum);
+  });
   $$('input[type="range"]').forEach(paintRange);
   syncChoiceAria();
 
@@ -108,6 +111,17 @@ function syncFormToDom() {
   renderDiskBudget();
   renderRunState();
   renderTelemetry();
+}
+
+// What the max error means in the float rasters of the queue: their height unit comes from the file.
+function heightUnitNote(f) {
+  const infs = S.files.map(x => !x.isdir && S.finfo[fkey(x.path)]).filter(i => i && i.ok && /^Float/.test(i.dtype || ''));
+  if (!infs.length) return '';
+  const known = [...new Map(infs.filter(i => i.unit_metres).map(i => [i.unit, i.unit_metres]))];
+  if (f.max_z_error_unit !== 'cm') return known.length === 1 && infs.every(i => i.unit_metres) ? `. In these files: ${known[0][0]}` : '';
+  const parts = known.filter(([, m]) => m !== 1).map(([name, m]) => `${Number((f.max_z_error / 100 / m).toPrecision(3))} ${name}`);
+  if (infs.some(i => !i.unit_metres)) parts.push('metres assumed where the file names no height unit');
+  return parts.length ? '. In these files: ' + parts.join('; ') : '';
 }
 
 function renderFormVisibility() {
@@ -172,7 +186,7 @@ function renderFormVisibility() {
   });
   $('#autoRgbRule').textContent = f.quality_mode === 'lossless' ? 'RGB / RGBA → ZSTD (lossless)' : 'RGB / RGBA → JPEG';
   const zstdName = (eng && !eng.zstd) ? 'DEFLATE' : 'ZSTD';
-  $('#autoDemRule').textContent = f.quality_mode === 'lossy' ? `Float (DEM) \u2192 LERC+DEFLATE \u00b1${AUTO_LOSSY_MZE} (lossy)`
+  $('#autoDemRule').textContent = f.quality_mode === 'lossy' ? `Float (DEM) \u2192 LERC+DEFLATE \u00b1${AUTO_LOSSY_MZE} ${AUTO_LOSSY_UNIT} (lossy)`
     : `Float (DEM) \u2192 ${zstdName} (P3)`;
   $('#rowCodec').style.display = auto ? 'none' : '';
 
@@ -204,8 +218,8 @@ function renderFormVisibility() {
 
   const mzeVal = Number(f.max_z_error || 0);
   $('#mzeWhisper').textContent = (isFinite(mzeVal) && mzeVal > 0)
-    ? `Error-bounded (±${mzeVal} per pixel · lossy)`
-    : 'Enter a max error above 0 (e.g. 0.001 = 1 mm, 0.01 = 1 cm for a metric DEM)';
+    ? `Error-bounded (±${mzeText(f)} per pixel · lossy)${heightUnitNote(f)}`
+    : `Enter a max error above 0 (e.g. ${f.max_z_error_unit === 'cm' ? '0.1 = 1 mm, 1 = 1 cm' : '0.01'})`;
 
   // Tiling & Overviews: Open card in Optimize, Collapsed fold (Off by default) in Compress
   $('#cardTileCog').hidden = !isCog;
@@ -224,7 +238,7 @@ function renderFormVisibility() {
   const vis = id => $(id).style.display !== 'none';
   const codecName = codecLabel(comp);
   const cparts = auto ? [] : [codecName];
-  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeVal}` : 'lossless');
+  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeText(f)}` : 'lossless');
   if (vis('#rowEffort')) cparts.push({ fast: 'Fast', balanced: 'Balanced', max: 'Smallest' }[f.effort] || f.effort);
   if (vis('#rowZlevel')) cparts.push(auto ? `DEFLATE ${f.zlevel}` : `level ${f.zlevel}`);
   if (vis('#rowZstdLevel')) cparts.push(auto ? `ZSTD ${f.zstd_level}` : `level ${f.zstd_level}`);
@@ -301,7 +315,7 @@ function buildOptsPreview() {
     opts.push('-of COG', `COMPRESS=${f.auto_route ? 'AUTO(per-file)' : f.compression}`, `BLOCKSIZE=${f.blocksize}`, `BIGTIFF=${f.bigtiff}`);
     if (f.auto_route || LOSSY.has(f.compression)) opts.push(`QUALITY=${f.jpeg_quality}`);
     if (!f.auto_route && LERC.has(f.compression)) {
-      opts.push(`MAX_Z_ERROR=${f.max_z_error}`);
+      opts.push(`MAX_Z_ERROR=${mzeText(f)}`);
       if (f.compression === 'LERC_DEFLATE' || f.compression === 'LERC_ZSTD') {
         const lv = f.compression === 'LERC_ZSTD' ? { fast: 1, balanced: 3, max: 9 }[f.effort]
                  : { fast: 1, balanced: 6, max: 9 }[f.effort];
@@ -316,7 +330,7 @@ function buildOptsPreview() {
     if (f.overviews) {
       opts.push(`OVERVIEW_RESAMPLING=${f.resampling}`);
       if (!f.auto_route && LERC.has(f.compression)) {
-        opts.push(`OVERVIEW_COMPRESS=${f.compression}`, `MAX_Z_ERROR_OVERVIEW=${f.max_z_error}`);
+        opts.push(`OVERVIEW_COMPRESS=${f.compression}`, `MAX_Z_ERROR_OVERVIEW=${mzeText(f)}`);
       }
     } else {
       opts.push('OVERVIEWS=NONE');
@@ -332,7 +346,7 @@ function buildOptsPreview() {
     if (f.auto_route || f.compression === 'JPEG') opts.push(`JPEG_QUALITY=${f.jpeg_quality}`, 'PHOTOMETRIC=YCBCR');
     else if (f.compression === 'WEBP') opts.push(`WEBP_LEVEL=${f.jpeg_quality}`);
     if (!f.auto_route && LERC.has(f.compression)) {
-      opts.push(`MAX_Z_ERROR=${f.max_z_error}`);
+      opts.push(`MAX_Z_ERROR=${mzeText(f)}`);
     } else if (f.auto_route || !LOSSY.has(f.compression)) {
       opts.push(`PREDICTOR=${f.auto_route ? 'AUTO' : String(f.predictor).toUpperCase()}`);
     }
@@ -342,7 +356,7 @@ function buildOptsPreview() {
     if (f.sparse_tiles) opts.push('SPARSE_OK=TRUE');
     if (f.overviews) {
       opts.push(`OVERVIEWS=INTERNAL(${f.resampling})`);
-      if (!f.auto_route && LERC.has(f.compression)) opts.push(`MAX_Z_ERROR_OVERVIEW=${f.max_z_error}`);
+      if (!f.auto_route && LERC.has(f.compression)) opts.push(`MAX_Z_ERROR_OVERVIEW=${mzeText(f)}`);
     }
   }
   opts.push(`NUM_THREADS=${f.multithread ? 'ALL_CPUS' : '1'}`);

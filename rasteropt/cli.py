@@ -4,6 +4,7 @@ Examples:
     python -m rasteropt --cli cog ortho.tif -o D:\\Out -c JPEG -q 80
     python -m rasteropt --cli cog D:\\DEMs --recursive -c ZSTD --pixel-size 0.5 --clip boundary.gpkg -o D:\\Out
     python -m rasteropt --cli compress dem.tif -c ZSTD --level 6 --keep-smaller
+    python -m rasteropt --cli cog dsm_feet.tif -c LERC_DEFLATE --max-z-error 1cm
     python -m rasteropt --cli inspect D:\\Out\\ortho_COG.tif
     python -m rasteropt --cli bench ortho.tif --kind trial
     python -m rasteropt --cli bench big_ortho.tif --kind speed
@@ -32,6 +33,17 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
 
 
+_MAX_ERROR_HELP = ("LERC max error per pixel (0 = lossless). With a unit, such as 1cm or 0.05ft, it is converted to the "
+                   "height unit of each raster; a plain number is in the raster's own units.")
+
+
+def _max_error(text):
+    try:
+        return common.parse_max_error(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
+
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="python -m rasteropt --cli",
@@ -57,8 +69,7 @@ def build_parser():
                          "written as ZSTD/DEFLATE with predictor 3, the same pixels at about half the size).")
     pc.add_argument("--lossless-only", action="store_true",
                     help="With --auto-route: never pick a lossy codec (RGB goes to ZSTD/DEFLATE, not JPEG).")
-    pc.add_argument("--max-z-error", type=float, default=0.0,
-                    help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
+    pc.add_argument("--max-z-error", type=_max_error, default=(0.0, common.FILE_UNITS), help=_MAX_ERROR_HELP)
     pc.add_argument("--blocksize", type=int, choices=(256, 512, 1024, 2048), default=512)
     pc.add_argument("--no-overviews", action="store_true", help="Skip building overview pyramid.")
     pc.add_argument("--resampling", choices=("AUTO", "AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"),
@@ -92,8 +103,7 @@ def build_parser():
                          "written as ZSTD/DEFLATE with predictor 3, the same pixels at about half the size).")
     pg.add_argument("--lossless-only", action="store_true",
                     help="With --auto-route: never pick a lossy codec (RGB goes to ZSTD/DEFLATE, not JPEG).")
-    pg.add_argument("--max-z-error", type=float, default=0.0,
-                    help="LERC max error per pixel (0 = lossless; e.g. 0.01 = 1 cm for metric DEMs).")
+    pg.add_argument("--max-z-error", type=_max_error, default=(0.0, common.FILE_UNITS), help=_MAX_ERROR_HELP)
     pg.add_argument("--predictor", choices=compress.PREDICTORS, default="auto")
     pg.add_argument("--no-tile", action="store_true", help="Write stripped TIFF instead of tiled.")
     pg.add_argument("--blocksize", type=int, choices=compress.BLOCK_SIZES, default=512)
@@ -208,7 +218,7 @@ def main(argv=None):
         output_folder=os.path.abspath(args.out) if args.out else "", same_folder=not bool(args.out),
         output_suffix=args.suffix, if_exists=args.if_exists, compression=args.compression,
         auto_route=bool(args.auto_route),
-        jpeg_quality=args.quality, max_z_error=getattr(args, "max_z_error", 0.0),
+        jpeg_quality=args.quality, max_z_error=args.max_z_error[0], max_z_error_unit=args.max_z_error[1],
         fourth_band=getattr(args, "fourth_band", "auto"),
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",

@@ -8,6 +8,8 @@ import contextlib
 import math
 import os
 
+from .common import metres_per_unit
+
 gdal = None     # injected by rasteropt.worker
 
 POLYGON_TYPES = (3, 6, 7, 10, 12, 15)   # Polygon, MultiPolygon, GeometryCollection,
@@ -399,6 +401,9 @@ def _inspect_raster(path):
     if nb:
         rb1 = ds.GetRasterBand(1)
         info['dtype'] = gdal.GetDataTypeName(rb1.DataType)
+        # the height unit (from the band, or the vertical CRS) and its length in metres when it is one
+        info['unit'] = bands[0]['unit']
+        info['unit_metres'] = metres_per_unit(bands[0]['unit'])
         info['bit_depth'] = gdal.GetDataTypeSize(rb1.DataType)
         raw_bytes = w * h * nb * max(1, gdal.GetDataTypeSize(rb1.DataType) // 8)
         info['raw_bytes'] = raw_bytes
@@ -547,7 +552,9 @@ def _inspect_raster(path):
             except (TypeError, ValueError):
                 mze_f = None
             if mze_f is not None and mze_f > 0:
-                extra.append('max Z error {:g} - error-bounded (lossy)'.format(mze_f))
+                metres = info.get('unit_metres')
+                extra.append('max Z error {:g}{} - error-bounded (lossy)'.format(
+                    mze_f, ' {} = {:.3g} cm'.format(info['unit'], mze_f * metres * 100) if metres else ''))
             elif mze_f == 0:
                 extra.append('MAX_Z_ERROR=0 - lossless')
             else:
@@ -935,7 +942,8 @@ def estimate_output(cfg):
 def dry_run_estimate(cfg):
     """Fast pre-batch sample dry-run encoding a 512x512 center window per raster in /vsimem/."""
     import time
-    from .common import file_size_bytes, gather_inputs, route_codec
+    from . import verify
+    from .common import file_size_bytes, gather_inputs, max_error_setting, route_codec
     from .compress import resolve_predictor, LERC_COMPRESSIONS
 
     t_start = time.time()
@@ -946,10 +954,6 @@ def dry_run_estimate(cfg):
     zlevel = int(cfg.get('zlevel') or 6)
     zstd_level = int(cfg.get('zstd_level') or 6)
     jq = int(cfg.get('jpeg_quality') or 80)
-    try:
-        mze = max(0.0, float(cfg.get('max_z_error') or 0))
-    except (TypeError, ValueError):
-        mze = 0.0
     predictor = str(cfg.get('predictor') or 'auto')
     blocksize = int(cfg.get('blocksize') or 512)
     tiled = True if mode == 'cog' else bool(cfg.get('tiled', True))
@@ -1012,7 +1016,6 @@ def dry_run_estimate(cfg):
 
             eff_comp = comp_req
             if auto_route:
-                from . import verify
                 qm = str(cfg.get('quality_mode') or '').lower()
                 eff_comp = route_codec(dtype, nb, has_color_table=has_ct, nbits=nbits,
                                        alpha_last=alpha_last and not verify.alpha_looks_like_data(ds),
@@ -1054,7 +1057,7 @@ def dry_run_estimate(cfg):
             elif eff_comp == 'WEBP':
                 opts.append('WEBP_LEVEL={}'.format(jq))
             elif eff_comp in LERC_COMPRESSIONS:
-                opts.append('MAX_Z_ERROR={:g}'.format(mze))
+                opts.append('MAX_Z_ERROR={:g}'.format(verify.lerc_limit(ds, *max_error_setting(cfg))[0]))
                 if eff_comp == 'LERC_ZSTD':
                     opts.append('ZSTD_LEVEL={}'.format(
                         {'fast': 1, 'balanced': 3, 'max': 9}.get(effort, 3) if mode == 'cog' else zstd_level))

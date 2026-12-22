@@ -60,8 +60,10 @@ from rasteropt.cog_base import (  # noqa: E402
 from rasteropt.common import (  # noqa: E402
     DEFAULT_FILTER,
     DTYPE_BYTES,
+    FILE_UNITS,
     IF_EXISTS_MODES,
     compute_savings,
+    error_in_raster,
     file_size_bytes,
     fmt_bytes,
     fmt_time,
@@ -69,6 +71,7 @@ from rasteropt.common import (  # noqa: E402
     CLASS_DTYPES,
     looks_like_classes,
     lossless_lerc_swap,
+    metres_per_unit,
     route_codec,
 )
 
@@ -136,6 +139,23 @@ def _parse_max_z_error(value: Any) -> float:
     if not math.isfinite(mze) or mze < 0.0:
         raise OptimizerError(f"Invalid LERC max_z_error {value!r}: must be 0 or greater.")
     return mze
+
+
+def _lerc_limit(src_path: str, value: Any, unit: str) -> tuple[float, str | None]:
+    """The LERC max error in the numbers ``src_path`` stores, and a note (rule of the GDAL engine,
+    verify.lerc_limit): a length is converted with each band's height unit and scale."""
+    mze = _parse_max_z_error(value)
+    unit = str(unit or FILE_UNITS).strip().lower()
+    if unit == FILE_UNITS or not mze:
+        return mze, None
+    if metres_per_unit(unit) is None:
+        raise OptimizerError(f"Unknown unit for the LERC max error: {unit!r} (use file, cm, m or ft).")
+    with rasterio.open(src_path) as src:
+        bands = [(error_in_raster(mze, unit, name or "", scale), (name or "").strip())
+                 for name, scale in zip(src.units, src.scales)]
+    limit, name = min(bands, key=lambda b: b[0])
+    known = f"height unit: {name}" if metres_per_unit(name) else "no height unit named in the file: metres assumed"
+    return limit, f"Max error: {mze:g} {unit} = {limit:g} in this raster ({known})"
 
 
 def resolve_predictor(
@@ -957,6 +977,7 @@ def optimize_one_cog(
     effort: str = "balanced",
     quality: int = 80,
     max_z_error: float = 0.0,
+    max_z_error_unit: str = FILE_UNITS,
     keep_lossless_lerc: bool = False,
     blocksize: int = 512,
     overviews: bool = True,
@@ -1006,7 +1027,12 @@ def optimize_one_cog(
         comp = want_codec
 
     # Lossless LERC hardly compresses float data: same rule as the GDAL engine (common.lossless_lerc_swap)
-    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    limit = 0.0
+    if comp in LERC_NAMES:
+        limit, unit_note = _lerc_limit(src_path, max_z_error, max_z_error_unit)
+        if unit_note:
+            notes.append(unit_note)
+    _swap = lossless_lerc_swap(comp, limit, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
     if _swap:
         notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
                      "with predictor 3 (same pixels, about half the size).")
@@ -1042,7 +1068,7 @@ def optimize_one_cog(
 
     mze: float | None = None
     if comp in LERC_NAMES:
-        mze = _parse_max_z_error(max_z_error)
+        mze = limit
         if dtype_name.startswith("C"):
             raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
         if nbits == 1:
@@ -1183,6 +1209,7 @@ def compress_one_geotiff(
     zstd_level: int = 9,
     quality: int = 85,
     max_z_error: float = 0.0,
+    max_z_error_unit: str = FILE_UNITS,
     keep_lossless_lerc: bool = False,
     predictor: str = "auto",
     tiled: bool = True,
@@ -1233,7 +1260,12 @@ def compress_one_geotiff(
         if want_codec not in COMPRESS_NAMES:
             raise OptimizerError(f"Unsupported compression codec: {want_codec}")
         comp = want_codec
-    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    limit = 0.0
+    if comp in LERC_NAMES:
+        limit, unit_note = _lerc_limit(src_path, max_z_error, max_z_error_unit)
+        if unit_note:
+            notes.append(unit_note)
+    _swap = lossless_lerc_swap(comp, limit, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
     if _swap:
         notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
                      "with predictor 3 (same pixels, about half the size).")
@@ -1260,7 +1292,7 @@ def compress_one_geotiff(
     elif comp == "ZSTD":
         co["ZSTD_LEVEL"] = max(1, min(22, int(zstd_level)))
     elif comp in LERC_NAMES:
-        mze = _parse_max_z_error(max_z_error)
+        mze = limit
         if dtype_name.startswith("C"):
             raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
         if has_ct and mze > 0.0:

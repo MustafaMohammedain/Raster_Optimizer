@@ -10,7 +10,7 @@ import array
 import logging
 import math
 
-from .common import CLASS_DTYPES, looks_like_classes
+from .common import CLASS_DTYPES, FILE_UNITS, error_in_raster, looks_like_classes, metres_per_unit
 
 gdal = None     # injected by rasteropt.worker
 
@@ -189,6 +189,28 @@ def apply_fourth_band(ds, mode):
     if alpha_looks_like_data(vrt):
         note += ' It holds values other than 0 and 255, so the raster stays lossless.'
     return vrt, note, True
+
+
+def lerc_limit(ds, value, unit):
+    """The LERC max error for ``ds`` in the numbers it stores, and a line for the log (or None).
+
+    ``value`` with the unit "file" is used as it is. A length (1 cm) is converted with the band's own
+    height unit and scale; GDAL takes that unit from the band or from the vertical coordinate system.
+    When the bands differ, the smallest limit counts."""
+    if not value or str(unit).lower() == FILE_UNITS:
+        return float(value or 0), None
+    limits = []
+    for i in range(1, ds.RasterCount + 1):
+        b = ds.GetRasterBand(i)
+        name = (b.GetUnitType() or '').strip()
+        limits.append((error_in_raster(value, unit, name, b.GetScale()), name, b.GetScale()))
+    limit, name, scale = min(limits, key=lambda t: t[0])
+    if metres_per_unit(name) is None:
+        return limit, ('Max error: {:g} {} = {:g} in this raster ({}, so metres are assumed)'.format(
+            value, unit, limit, 'its unit {!r} is not a height unit we know'.format(name) if name else
+            'it does not name a height unit'))
+    return limit, 'Max error: {:g} {} = {:g} in this raster (height unit: {}{})'.format(
+        value, unit, limit, name, ', scale {:g}'.format(scale) if scale not in (None, 0.0, 1.0) else '')
 
 
 class NoDataChanged(Exception):

@@ -306,12 +306,18 @@
                     <label class="plbl" for="f_max_z_error"><span>LERC max error</span><button type="button" class="phelp" data-help="max_z_error" aria-label="About LERC max error">?</button></label>
                     <div class="chips" id="mzeChips">
                       <button type="button" data-val="0">0</button>
-                      <button type="button" data-val="0.001">0.001</button>
-                      <button type="button" data-val="0.01">0.01</button>
                       <button type="button" data-val="0.1">0.1</button>
+                      <button type="button" data-val="1">1</button>
+                      <button type="button" data-val="10">10</button>
                     </div>
                   </div>
-                  <input id="f_max_z_error" type="number" min="0" step="any" placeholder="0 (lossless)" data-k="max_z_error">
+                  <div class="row unit-row">
+                    <input id="f_max_z_error" type="number" min="0" step="any" placeholder="0 (lossless)" data-k="max_z_error">
+                    <select id="f_max_z_error_unit" data-k="max_z_error_unit" aria-label="Unit of the max error">
+                      <option value="cm">cm</option>
+                      <option value="file">raster's units</option>
+                    </select>
+                  </div>
                   <span class="whisper" id="mzeWhisper"></span>
                 </div>
 
