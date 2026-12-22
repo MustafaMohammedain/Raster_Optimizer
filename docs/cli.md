@@ -48,7 +48,9 @@ it finds that has the COG driver and passes a write test.
 | `-c, --compression CODEC` | `DEFLATE`, `ZSTD`, `LZW`, `JPEG`, `WEBP`, `LERC`, `LERC_DEFLATE` or `LERC_ZSTD` |
 | `--auto-route` | Pick the codec per raster (see below). `-c` is then ignored |
 | `-q, --quality N` | JPEG or WebP quality, 1–100 |
-| `--max-z-error VALUE` | LERC max error per pixel (`0` = lossless, e.g. `0.01` = 1 cm for metric DEMs). Default `0.0` |
+| `--max-z-error VALUE` | LERC max error per pixel (`0` = lossless, the default). With a unit, such as `1cm` or `0.05ft`, it is converted to the height unit of each raster. A plain number is in the raster's own units |
+| `--dry-run` | Write nothing. Print the output name, codec and estimated size of each raster (see below) |
+| `--report FILE` | Save the result of each raster as `FILE.json` or `FILE.csv`. `-` prints the JSON to standard output, and the log to standard error |
 
 **Auto-route.** The same rule as in the app:
 - 8-bit RGB, or RGB plus an alpha band, gets JPEG;
@@ -58,6 +60,16 @@ it finds that has the COG driver and passes a write test.
 
 Without ZSTD in your GDAL build, DEFLATE replaces ZSTD. `--lossless-only` sends RGB to ZSTD instead of
 JPEG. `--max-z-error` has no effect with `--auto-route`: the command line never routes a DEM to lossy LERC.
+
+**Dry run and report.** `--dry-run` measures sample tiles, as the app does before a batch, and shows what a run
+would write. `--report` saves one row per raster: input, output, status, codec, max error (in the raster's
+units), source and output size, the saving, whether the output was checked, seconds, and the error if it
+failed. The JSON also holds the settings, the GDAL version, the totals and the exit code. The two work together: a
+dry run with a report gives the estimate and its range for each raster. Exit codes are the same as for a run.
+
+```powershell
+python -m rasteropt --cli cog D:\DEMs --recursive -c LERC_DEFLATE --max-z-error 1cm -o D:\COGs --dry-run --report plan.csv
+```
 
 ## `cog`
 
@@ -142,8 +154,8 @@ python -m rasteropt --cli cog D:\Survey --recursive --auto-route -o D:\COGs
 # DEMs with ZSTD level 6, keeping any original that would grow
 python -m rasteropt --cli compress D:\DEMs --recursive -c ZSTD --level 6 --keep-smaller -o D:\DEMs_small
 
-# DEMs to COG with LERC+ZSTD (max 0.01 m error per pixel; omit --max-z-error or pass 0 for lossless)
-python -m rasteropt --cli cog D:\DEMs --recursive -c LERC_ZSTD --max-z-error 0.01 -o D:\DEM_COGs
+# DEMs to COG with LERC+ZSTD, every pixel within 1 cm, whether the DEM is in metres or feet
+python -m rasteropt --cli cog D:\DEMs --recursive -c LERC_ZSTD --max-z-error 1cm -o D:\DEM_COGs
 
 # Check a delivered COG
 python -m rasteropt --cli inspect D:\COGs\site_COG.tif
