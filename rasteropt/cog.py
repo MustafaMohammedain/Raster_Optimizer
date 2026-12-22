@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import verify
+from . import prepare, verify
 from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.<NAME>)
     COMPRESS_NAMES, LOSSY, LERC_NAMES, RESAMPLING_NAMES, WARP_RESAMPLING_NAMES, WARP_RESAMPLING_GDAL,
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
@@ -70,7 +70,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         self._max_error = max_error = max_error_setting(cfg)
         fourth_band   = str(cfg.get('fourth_band') or 'auto').lower()
         self._fourth_band = fourth_band if fourth_band in verify.FOURTH_BAND_MODES else 'auto'
-        self._nodata_mask = bool(cfg.get('nodata_mask'))
+        # 8-bit scaling reserves 0 for NoData; JPEG would turn the darkest pixels (1) into it
+        self._nodata_mask = bool(cfg.get('nodata_mask') or cfg.get('to_8bit'))
+        self._cfg = cfg                 # the band tools (prepare.py)
         effort        = cfg.get('effort') or 'balanced'
         if effort not in ('fast', 'balanced', 'max'):
             effort = 'balanced'
@@ -503,7 +505,17 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         src_ds = gdal.Open(input_path, gdal.GA_ReadOnly)
         if src_ds is None:
             raise COGError('Cannot open: {}'.format(input_path))
+        original = src_ds
+        try:
+            src_ds, notes = prepare.apply(src_ds, getattr(self, '_cfg', {}))
+        except prepare.PrepareError as exc:
+            raise COGError(str(exc))
+        prepared = src_ds is not original
+        original = None
+        for note in notes:
+            feedback.pushInfo('  ' + note)
         src_ds, fourth_note, retagged = verify.apply_fourth_band(src_ds, getattr(self, '_fourth_band', 'auto'))
+        retagged = retagged or prepared         # a view of the file: never reopen it by its path
         if fourth_note:
             feedback.pushInfo('  ' + fourth_note)
 

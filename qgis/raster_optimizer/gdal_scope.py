@@ -21,9 +21,9 @@ from contextlib import contextmanager
 
 from osgeo import gdal, ogr, osr
 
-from .engine import bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, verify
+from .engine import bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, prepare, verify
 
-ENGINE_MODULES = (bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, verify)
+ENGINE_MODULES = (bench, cog, cog_clip, cog_helpers, cog_plan, compress, inspector, prepare, verify)
 _RUN_LOCK = threading.Lock()
 
 

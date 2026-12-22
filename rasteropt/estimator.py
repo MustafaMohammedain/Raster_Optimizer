@@ -263,9 +263,14 @@ def _estimate_raster(path, cfg):
     if ds0 is None or ds0.RasterCount <= 0:
         raise EstimateError('Cannot open raster')
     notes = []
-    from . import verify
+    from . import prepare, verify
     # the user's 4th-band choice comes first, as in the writer
-    ds4, _note, _retagged = verify.apply_fourth_band(ds0, cfg.get('fourth_band'))
+    try:
+        ready, prepared = prepare.apply(ds0, cfg)
+    except prepare.PrepareError as exc:
+        raise EstimateError(str(exc))
+    notes.extend(prepared)
+    ds4, _note, _retagged = verify.apply_fourth_band(ready, cfg.get('fourth_band'))
     ds = _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
@@ -304,7 +309,7 @@ def _estimate_raster(path, cfg):
     # As the writers do: a last band marked alpha becomes the mask. Auto-route has already kept JPEG
     # away from an alpha band that holds data; a codec picked by hand uses it as marked.
     alpha = info['alpha_last']
-    if cfg.get('nodata_mask') and comp in ('JPEG', 'WEBP') and not alpha:
+    if (cfg.get('nodata_mask') or cfg.get('to_8bit')) and comp in ('JPEG', 'WEBP') and not alpha:
         ds, _note = verify.nodata_as_mask(ds)
     if mode == 'cog':
         level = effort_level(comp, str(cfg.get('effort') or 'balanced'))

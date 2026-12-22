@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import verify
+from . import prepare, verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
@@ -571,6 +571,7 @@ class RasterCompressor:
         large = [i for i in todo if i not in small]
         log_lock = threading.Lock()
         params = dict(
+            cfg=cfg,                    # the band tools (prepare.py) read their settings from here
             compression=compression,
             auto_route=auto_route,
             lossless_only=str(cfg.get("quality_mode") or "").lower() == "lossless",
@@ -582,7 +583,8 @@ class RasterCompressor:
             jpeg_quality=jpeg_quality,
             max_error=max_error,
             fourth_band=str(cfg.get("fourth_band") or "auto").lower(),
-            nodata_mask=bool(cfg.get("nodata_mask")),
+            # 8-bit scaling reserves 0 for NoData; JPEG would turn the darkest pixels (1) into it
+            nodata_mask=bool(cfg.get("nodata_mask") or cfg.get("to_8bit")),
             predictor=predictor,
             tiled=tiled,
             blocksize=blocksize,
@@ -751,6 +753,12 @@ class RasterCompressor:
         src_ds = gdal.Open(src_path, gdal.GA_ReadOnly)
         if src_ds is None:
             raise CompressError("Could not open raster: {}".format(src_path))
+        try:
+            src_ds, prepared = prepare.apply(src_ds, p["cfg"])
+        except prepare.PrepareError as exc:
+            raise CompressError(str(exc))
+        for note in prepared:
+            fb.push_info("  Note : " + note)
         src_ds, fourth_note, _retagged = verify.apply_fourth_band(src_ds, p.get("fourth_band"))
         if fourth_note:
             fb.push_info("  " + fourth_note)

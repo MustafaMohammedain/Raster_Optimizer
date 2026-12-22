@@ -15,7 +15,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = "raster_optimizer"
 SRC = os.path.join(ROOT, "qgis", NAME)
-ENGINE = ["common.py", "verify.py", "compress.py", "cog.py", "cog_base.py", "cog_clip.py",
+ENGINE = ["common.py", "prepare.py", "verify.py", "compress.py", "cog.py", "cog_base.py", "cog_clip.py",
           "cog_helpers.py", "cog_plan.py", "cog_options.py", "inspector.py", "bench.py"]
 SKIP = ("__pycache__", ".pyc", ".pyo")
 

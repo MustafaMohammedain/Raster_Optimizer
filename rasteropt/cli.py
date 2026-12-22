@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import __version__, app, cog_base, common, compress, engine, report
+from . import __version__, app, cog_base, common, compress, engine, prepare, report
 
 
 def _report_path(text):
@@ -42,6 +42,12 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--cache-mb", type=int, default=0, help="GDAL cache MB (0 = Auto streaming).")
     p.add_argument("--files-at-once", default="auto", help="Parallel small files: auto, 1, 2, 4.")
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
+    p.add_argument("--bands", default="", metavar="LIST", help="Pick and reorder bands, for example 3,2,1.")
+    p.add_argument("--drop-opaque-alpha", action="store_true", help="Leave out an alpha band that is 255 everywhere.")
+    p.add_argument("--to-8bit", choices=prepare.SCALE_MODES, nargs="?", const="percent", default="",
+                   help="Scale each band to 8 bits for viewing: percent (2nd to 98th percentile, the default) or minmax.")
+    p.add_argument("--set-nodata", default="", metavar="VALUE",
+                   help="Give every raster this NoData value; pixels that hold the old value are rewritten.")
     p.add_argument("--nodata-mask", action="store_true",
                    help="JPEG / WebP: store NoData pixels as an exact on/off mask, so the edges stay clean.")
     p.add_argument("--dry-run", action="store_true",
@@ -291,6 +297,7 @@ def main(argv=None):
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
         blocksize=args.blocksize, sparse_tiles=args.sparse, nodata_mask=args.nodata_mask,
+        bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )
     if args.cmd == "cog":
