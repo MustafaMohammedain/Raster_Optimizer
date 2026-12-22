@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 BUNDLE = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
 failures = []
@@ -76,6 +77,42 @@ from rasteropt import engine  # noqa: E402
 eng = engine.find_best_engine()
 picked = (eng or {}).get("python", "")
 check("app picks the bundled GDAL engine", bool(picked) and inside(picked), picked)
+
+
+
+def start_up(home):
+    """Seconds until the app's server answers, and until it has found its GDAL engine."""
+    import json
+    import re
+    import urllib.request
+    t0 = time.perf_counter()
+    app = subprocess.Popen([sys.executable, "-u", "-m", "rasteropt", "--no-browser", "--port", "0"], cwd=home,
+                           env=dict(os.environ, APPDATA=home, HOME=home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        found = next((m for m in (re.search(r"(http://127[.0-9:]+)/[?]t=(\S+)", ln) for ln in app.stdout) if m), None)
+        if found is None:
+            return None
+        request = urllib.request.Request(found.group(1) + "/api/poll",
+                                         headers={"X-Token": found.group(2)})
+        served = None
+        while time.perf_counter() - t0 < 120:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                state = json.load(answer)
+            served = served or time.perf_counter() - t0
+            if state.get("engine"):
+                return served, time.perf_counter() - t0
+            time.sleep(0.1)
+    finally:
+        app.terminate()
+        app.wait(20)
+        app.stdout.close()
+    return None
+
+
+home = tempfile.mkdtemp(prefix="ro_start_")
+times = [start_up(home), start_up(home)]                # the first start probes GDAL, the second uses the saved engine
+check("start-up: app answering / GDAL ready, first and second start", all(times),
+      "; ".join("{:.1f} / {:.1f} s".format(*t) if t else "no answer" for t in times))
 
 print()
 print("FAILED: " + ", ".join(failures) if failures else "All checks passed.")
