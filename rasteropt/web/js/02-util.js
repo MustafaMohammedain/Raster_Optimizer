@@ -13,7 +13,10 @@ function effectiveCfg(extra = {}, form = S.form) {
     overviews: isCog ? !!f.overviews : !!f.compress_overviews,
     resampling: isCog ? (f.resampling || 'AUTO') : (f.compress_resampling || 'AUTO'),
     ovr_resampling: isCog ? (f.resampling || 'AUTO') : (f.compress_resampling || 'AUTO'),
-    max_z_error: Math.max(0, Number(f.max_z_error || 0) || 0),
+    // With Auto-route the max-error box is hidden: always the documented 1 cm, never a value left
+    // over from an earlier raster
+    max_z_error: f.auto_route ? (f.quality_mode === 'lossy' ? AUTO_LOSSY_MZE : 0)
+      : Math.max(0, Number(f.max_z_error || 0) || 0),
     ...extra,
   };
 }

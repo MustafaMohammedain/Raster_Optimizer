@@ -15,10 +15,19 @@ function markDryRunStale() {
   scheduleEstimate();
 }
 
+// The raster as the engine sees it after the "4th band" choice (rasteropt/verify.py apply_fourth_band).
+function withFourthBand(inf, choice) {
+  if (!inf || !inf.ok || inf.bands !== 4 || inf.dtype !== 'Byte') return inf;
+  if (choice === 'data' && inf.alpha_last) return { ...inf, alpha_last: false, alpha_suspect: false };
+  if (choice === 'alpha' && !inf.alpha_last) return { ...inf, alpha_last: true, alpha_suspect: inf.band4_binary === false };
+  return inf;
+}
+
 // Same rule as the engine (rasteropt/common.py route_codec): a 4th band is
 // only transparency when it is marked as alpha - RGB + NIR stays lossless.
 function routedCodecFor(inf, form = S.form) {
   if (!inf || !inf.ok) return null;
+  inf = withFourthBand(inf, form.fourth_band);
   const zstdOk = !S.engine || !!S.engine.zstd;
   if (inf.has_color_table || inf.nbits === 1) return 'DEFLATE';
   // DEMs: LERC within 1 cm when Lossy is chosen, otherwise lossless (same rule as common.route_codec)
@@ -162,6 +171,9 @@ function renderFormVisibility() {
     b.title = txt ? `${codecLabel(comp)} ${txt}` : '';
   });
   $('#autoRgbRule').textContent = f.quality_mode === 'lossless' ? 'RGB / RGBA → ZSTD (lossless)' : 'RGB / RGBA → JPEG';
+  const zstdName = (eng && !eng.zstd) ? 'DEFLATE' : 'ZSTD';
+  $('#autoDemRule').textContent = f.quality_mode === 'lossy' ? `Float (DEM) \u2192 LERC+DEFLATE \u00b1${AUTO_LOSSY_MZE} (lossy)`
+    : `Float (DEM) \u2192 ${zstdName} (P3)`;
   $('#rowCodec').style.display = auto ? 'none' : '';
 
   // codec buttons: the chosen Lossless / Lossy group, the advanced ones only when asked for
@@ -339,12 +351,25 @@ function buildOptsPreview() {
 
 function renderOptPreview() { $('#optPreview').textContent = buildOptsPreview(); }
 
-function applyPreset(key) {
-  const p = PRESETS[key];
-  if (!p) return;
-  const patch = { ...(p[S.form.mode] || p.cog), auto_route: false, type_chosen: true };
+// What a preset sets in one workspace, with DEFLATE where this GDAL has no ZSTD.
+function presetPatch(key, mode) {
+  const patch = { ...(PRESETS[key][mode] || PRESETS[key].cog) };
   if (patch.compression === 'ZSTD' && S.engine && !S.engine.zstd) patch.compression = 'DEFLATE';
-  Object.assign(S.form, patch);
+  return patch;
+}
+
+// The preset the current settings follow, or null. In Compress, Thematic and Max Archive set the same
+// values: the one that was clicked wins.
+function activePreset() {
+  if (S.form.auto_route) return null;
+  const hits = Object.keys(PRESETS).filter(k =>
+    Object.entries(presetPatch(k, S.form.mode)).every(([pk, pv]) => String(S.form[pk]) === String(pv)));
+  return hits.includes(S.lastPreset) ? S.lastPreset : (hits[0] || null);
+}
+
+function applyPreset(key) {
+  if (!PRESETS[key]) return;
+  Object.assign(S.form, presetPatch(key, S.form.mode), { auto_route: false, type_chosen: true });
   S.lastPreset = key;
   markDryRunStale();
   syncFormToDom();
@@ -353,18 +378,11 @@ function applyPreset(key) {
 }
 
 function renderPresetState() {
-  const eng = S.engine;
-  let matched = null;
+  const matched = activePreset();
   $$('#presetRail [data-preset]').forEach(btn => {
-    const k = btn.dataset.preset;
-    const p = PRESETS[k][S.form.mode];
-    const eq = !S.form.auto_route && Object.entries(p).every(([pk, pv]) => {
-      if (pk === 'compression' && pv === 'ZSTD' && eng && !eng.zstd) return S.form[pk] === 'DEFLATE';
-      return String(S.form[pk]) === String(pv);
-    });
-    btn.classList.toggle('on', eq);
-    btn.setAttribute('aria-pressed', eq ? 'true' : 'false');
-    if (eq) matched = k;
+    const on = btn.dataset.preset === matched;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   const pname = S.form.auto_route ? 'Auto-route' : matched ? PRESETS[matched].label : 'Custom';
   $('#drawerLbl').textContent = `Configure · ${pname}`;

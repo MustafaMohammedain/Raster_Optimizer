@@ -375,7 +375,7 @@ main.work>.batchbar{grid-column:1;grid-row:2}
 /* raster table */
 .qhead,.qrow{
   display:grid;align-items:center;gap:14px;
-  grid-template-columns:42px minmax(150px,2fr) minmax(130px,1.3fr) 84px minmax(112px,.9fr) minmax(124px,1.1fr) 156px;
+  grid-template-columns:42px minmax(150px,2fr) minmax(130px,1.3fr) 84px minmax(150px,1fr) minmax(124px,1.1fr) 156px;
 }
 .qhead{flex:none;padding:12px 18px 9px;font-size:var(--fs-2);font-weight:600;color:var(--muted);border-bottom:1px solid var(--rule)}
 .q-list{flex:0 1 auto;min-height:64px;overflow-y:auto;overflow-x:hidden}
@@ -520,6 +520,7 @@ main.work>.stage.is-empty #queueTools,main.work>.stage.is-empty #stateBadge{disp
 .auto-banner>div{min-width:0}
 .auto-banner b{display:block;font-size:var(--fs-3);color:var(--ok);margin-bottom:4px}
 .auto-banner span{display:block;line-height:1.5}
+.auto-banner span span{display:inline}
 .comp-grid{display:grid;grid-template-columns:1fr;gap:16px}
 .tile-grid{display:grid;grid-template-columns:1fr;gap:16px}
 .ovr-inline{display:flex;flex-direction:column;gap:6px;margin-top:4px}

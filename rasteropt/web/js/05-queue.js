@@ -104,18 +104,24 @@ function fileIssues(inf, path, form = null) {
     else if (cb.status === 'inside') iss.push({ lvl: 'ok', msg: 'Inside clip', tip: cb.detail });
   }
   if (!inf || !inf.ok) return iss;
+  inf = withFourthBand(inf, f.fourth_band);
   // A source stored lossy (JPEG, WebP, JPEG 2000, LERC) holds far fewer bytes than its decoded pixels:
   // writing those pixels losslessly usually makes the file larger (showcase: JPEG 2000 tiles grew 9x)
   const plannedCodec = f.auto_route ? routedCodecFor(inf, f) : f.compression;
-  const plannedLossy = LOSSY.has(plannedCodec) || isLercLossy(plannedCodec, f.auto_route && LERC.has(plannedCodec) ? 0.01 : f.max_z_error);
+  const plannedLossy = LOSSY.has(plannedCodec) || isLercLossy(plannedCodec, f.auto_route ? AUTO_LOSSY_MZE : f.max_z_error);
   const srcLossy = sourceLossyName(inf);
   if (srcLossy && plannedCodec && !plannedLossy) {
     iss.push({ lvl: 'warn', msg: 'May grow', tip: `The source is stored as ${srcLossy}, which is far smaller than its pixels. `
       + 'Written losslessly, those pixels usually take more space than the source. Choose Lossy (or LERC for elevation), '
       + 'or keep the source if it is already small enough.' });
   }
+  const noDataEdges = () => {
+    if (inf.nodata == null || inf.alpha_last || iss.some(x => x.lvl === 'err') || (f.mode === 'cog' && f.mask_black)) return;
+    iss.push({ lvl: 'warn', msg: 'NoData edges', tip: 'Lossy compression changes pixel values next to NoData areas, so a thin edge may no longer match the NoData value.' });
+  };
   if (f.auto_route) {
     const routed = routedCodecFor(inf, f);
+    if (LOSSY.has(routed)) noDataEdges();
     if (routed && !iss.some(x => x.lvl === 'err')) iss.push({ lvl: 'acc', msg: `Auto → ${routed}` });
     return iss;
   }
@@ -145,10 +151,7 @@ function fileIssues(inf, path, form = null) {
       else iss.push({ lvl: 'ok', msg: 'Lossless: ZSTD/DEFLATE', tip: 'Lossless LERC barely compresses float data (often larger than the source), so this raster is written with ZSTD (or DEFLATE) and predictor 3: same pixels, about half the size. Turn on "Keep LERC" to write LERC anyway.' });
     }
   }
-  if (LOSSY.has(comp) && inf.nodata != null && !inf.alpha_last && !iss.some(x => x.lvl === 'err')
-      && !(f.mode === 'cog' && f.mask_black)) {
-    iss.push({ lvl: 'warn', msg: 'NoData edges', tip: 'Lossy compression changes pixel values next to NoData areas, so a thin edge may no longer match the NoData value.' });
-  }
+  if (LOSSY.has(comp)) noDataEdges();
   if (f.mode === 'cog' && f.mask_black && (inf.dtype !== 'Byte' || inf.bands !== 3 || inf.has_alpha)) {
     iss.push({ lvl: 'warn', msg: 'Border skip' });
   }
@@ -254,7 +257,7 @@ function queuePlan(f, inf, dr) {
   const fm = frozen || formFor(f.path);
   let codec = fm.auto_route ? (routedCodecFor(inf, fm) || 'DEFLATE') : fm.compression;
   // Auto-route with Lossy sends DEMs to LERC within 1 cm (engine: common.AUTO_LOSSY_MAX_Z_ERROR)
-  const mze = (fm.auto_route && LERC.has(codec) && !(Number(fm.max_z_error) > 0)) ? 0.01 : fm.max_z_error;
+  const mze = fm.auto_route ? AUTO_LOSSY_MZE : fm.max_z_error;
   // same rule as the engine (common.lossless_lerc_swap): lossless LERC on float data -> ZSTD / DEFLATE
   if (LERC.has(codec) && !isLercLossy(codec, mze) && !fm.keep_lossless_lerc
       && /^Float/.test(inf.dtype || '')) codec = (!S.engine || S.engine.zstd) ? 'ZSTD' : 'DEFLATE';

@@ -317,6 +317,8 @@ const CODEC_GROUPS = {
   lossy:    { main: ['LERC_DEFLATE', 'JPEG', 'WEBP'], adv: ['LERC', 'LERC_ZSTD'] },
 };
 const LERC = new Set(['LERC', 'LERC_DEFLATE', 'LERC_ZSTD']);
+// Auto-route + Lossy writes float rasters with LERC within this error (engine: common.AUTO_LOSSY_MAX_Z_ERROR)
+const AUTO_LOSSY_MZE = 0.01;
 const codecLabel = c => ({ WEBP: 'WebP', LERC_DEFLATE: 'LERC+DEFLATE', LERC_ZSTD: 'LERC+ZSTD' }[c] || c);
 const isLercLossy = (comp, mze) => LERC.has(comp) && Number(mze || 0) > 0;
 const qualityOf = (comp, mze) => (LOSSY.has(comp) || isLercLossy(comp, mze)) ? 'lossy' : 'lossless';
