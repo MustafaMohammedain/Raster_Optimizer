@@ -131,7 +131,10 @@ For every file:
    - coordinate system and geotransform;
    - NoData: the value, and after lossy LERC also which pixels hold it (`nodata_changed`). If the max
      error moved any, the raster is written again, lossless;
-   - the mask, where one applies.
+   - the mask, where one applies;
+   - pixels, in up to 25 windows spread over the raster (`sample_differs`). GDAL can fail to encode a tile, print an
+     error and still return a file with the right size and tags. LERC does this for data it cannot store
+     (complex, 64-bit, Float16, 1-bit), so those are also refused before writing (`common.lerc_refusal`).
 4. **Replace.** Only a file that passes the check is moved over the target, with `os.replace`. Stale
    `.aux.xml`, `.ovr` and `.msk` side files of the old output are removed.
 
@@ -170,9 +173,25 @@ It reads the job state from `/api/poll` and redraws only what changed. The raste
 file starts or finishes, and keeps keyboard focus and scroll position. The design notes are at the
 top of `app.css`.
 
+## Before the codec
+
+Some options change the raster itself. Each has a module of its own, and the engines only see a GDAL dataset:
+
+| Module | Does |
+|---|---|
+| `tiles.py` | Replaces the inputs by small VRT files: one mosaic of all of them, or a grid of tiles of each |
+| `prepare.py` | Band tools in a VRT: pick and reorder bands, drop an opaque alpha, scale to 8 bits, one NoData value |
+| `reproject.py` | Plans the warp to another coordinate system or to the tile grid of web maps |
+| `stac.py` | After a file is done: its STAC item |
+| `compare.py` | The `compare` command: two rasters, pixel by pixel |
+| `watch.py`, `report.py` | Command line only: watched folders, and the JSON / CSV report |
+
+The LERC max error is a number and a unit until a raster is open. `verify.lerc_limit` then converts it with the band's
+height unit and scale.
+
 ## QGIS plugin (`qgis/`)
 
-The plugin runs the same engine modules (`cog*.py`, `compress.py`, `verify.py`, `common.py`), copied
+The plugin runs the same engine modules (`cog*.py`, `compress.py`, `verify.py`, `prepare.py`, `common.py` ...), copied
 into the plugin by `qgis/build_plugin.py`. It has no server and no engine process: each tool is a
 QGIS Processing algorithm that calls the engine in the thread QGIS runs it in, one raster at a time.
 

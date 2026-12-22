@@ -138,7 +138,7 @@ A folder row sums up its rasters after a batch, for example **3 of 3 done**.
 | **Auto-route** | A codec per raster, by its data | A codec per raster, by its data |
 | **RGB Ortho** | JPEG quality 80, 512 px tiles | JPEG quality 85 |
 | **DEM** (Lossless) | ZSTD at Balanced level, 512 px tiles, average overviews | ZSTD level 6 |
-| **DEM** (Lossy) | LERC+DEFLATE, every pixel within 0.01 (1 cm on a metric DEM), 512 px tiles, average overviews | LERC+DEFLATE within 0.01 |
+| **DEM** (Lossy) | LERC+DEFLATE, every pixel within 1 cm, 512 px tiles, average overviews | LERC+DEFLATE within 1 cm |
 | **Thematic** | DEFLATE at Smallest level, 256 px tiles, nearest-neighbour overviews | DEFLATE level 9 |
 | **Max Archive** | DEFLATE at Smallest level, 512 px tiles | DEFLATE level 9 |
 
@@ -172,10 +172,15 @@ leave them.
 **Compression.**
 - **Codec**: DEFLATE, ZSTD, LZW, JPEG, WebP, LERC, LERC+DEFLATE or LERC+ZSTD. ZSTD, WebP and the
   LERC codecs are greyed out when your GDAL build lacks them.
-- **LERC max error**: maximum allowed error per pixel in the raster's units (`0` = lossless; e.g.
-  `0.01` = 1 cm on metric DEMs), with quick chips for `0`, `0.001`, `0.01` and `0.1`. Note: some
+- **LERC max error**: maximum allowed error per pixel (`0` = lossless). In **cm**, it is converted for each
+  raster from the height unit stored in the file (metres, feet, US survey feet); a file that names no
+  height unit is taken as metres. **raster's units** uses the number as it is, for data that is not a height, such
+  as temperature. LERC stores 8 to 32-bit integers, Float32 and Float64; other data (complex, 64-bit, 1-bit)
+  is refused. Note: some
   readers (such as GeoServer's default imageio-ext GeoTIFF reader) need the GDAL-backed reader to open
   LERC files.
+- **Exact NoData edges** (JPEG, WebP; shown when a raster has a NoData value): stores the NoData area as an
+  on/off mask beside the image instead of a pixel value, so no fringe of wrong pixels is left along it.
 - Optimize: **Compression level** (Fast, Balanced, Smallest) for DEFLATE, ZSTD, LERC+DEFLATE and
   LERC+ZSTD.
 - Compress: **DEFLATE level** (1–9) for DEFLATE / LERC+DEFLATE, and **ZSTD level** (1–22) for ZSTD /
@@ -268,7 +273,8 @@ Rasters you add during a batch are marked **Next batch**. Click **Queue … for 
 batch bar to run them as soon as the current batch ends.
 
 Each output is written to a temporary file, checked against its source, and only then saved under
-its name. The check covers size, bands, data type, coordinate system, geotransform and NoData. With lossy
+its name. The check covers size, bands, data type, coordinate system, geotransform and NoData, and compares
+up to 25 windows of pixels with the source. With lossy
 LERC it also compares which pixels are NoData; if the max error moved any, the raster is written lossless
 instead.
 
@@ -385,8 +391,8 @@ used.
 `libzstd` for `LERC+ZSTD`). Choose another environment in the GDAL dialog, or use DEFLATE or JPEG.
 
 **"NoData edges" warning.** JPEG and WebP change pixel values next to NoData areas, so a thin edge
-may no longer match the NoData value. Use a lossless codec, or Auto-route, for rasters where exact
-NoData matters.
+may no longer match the NoData value. Turn on **Exact NoData edges** under Compression to store NoData as a
+mask, or use a lossless codec.
 
 **A batch ended as "Done with errors".** At least one file failed. Its row in Results and the Log
 say why. The other outputs were checked and saved.

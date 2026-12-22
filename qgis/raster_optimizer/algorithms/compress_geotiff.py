@@ -3,7 +3,7 @@ from qgis.core import (QgsProcessingParameterBoolean, QgsProcessingParameterEnum
                        QgsProcessingParameterNumber)
 
 from ..engine import compress
-from .base import (BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, checked_codec, codec_labels, double_type,
+from .base import (BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, checked_codec, codec_labels,
                    integer_type)
 
 CODECS = [("AUTO", "Auto-route (a codec for each raster, by its data type)"),

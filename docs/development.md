@@ -32,15 +32,23 @@ skipped, not failed. On a PC with OSGeo4W or QGIS, they run against that GDAL. T
 needs POSIX signals, so it is skipped on Windows. It lowers the two server time limits with the
 environment variables `RO_IDLE_EXIT_S` and `RO_SLEEP_GAP_S`.
 
-Before release, the interface was also checked in a real browser (headless Chrome):
-- full batches, Auto-route, clip, resample, the sample measurement and reload during a batch;
-- the table statuses during and after a batch;
+**In a browser.** `tests/browser` starts the app, clicks through it in headless Chromium and reads the written files
+back with GDAL: every preset, Auto-route, blocked codecs, the max error unit, exact NoData edges, settings of one
+raster, the size estimate, names for screen readers and the keyboard. It makes its own rasters
+(`make_rasters.py`). Skipped without Playwright:
+
+```powershell
+pip install playwright
+playwright install chromium
+pytest tests/browser
+```
+
+Before release, the interface was also checked by hand-written scripts that are not in the repository:
+- clip, resample and reload during a batch;
 - WCAG 2.2 A and AA rules with axe-core in every view, in both themes, and at 720, 683 and 320 px
   wide;
 - keyboard use of the tabs, choice groups, row menu and Configure panel, and Chrome's
   forced-colours emulation for Windows contrast themes.
-
-Those scripts are not in the repository yet.
 
 The QGIS plugin has its own test, run with the Python of a QGIS install: see
 [qgis/README.md](../qgis/README.md#build-and-test).
