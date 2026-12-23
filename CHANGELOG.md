@@ -3,7 +3,10 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.3.0 — 2026-12-23
+
+**Please update if you use LERC.** Versions 1.0.4 to 1.2.0 have two faults in it, described first below. Source
+files were never changed, and outputs written with other codecs are not affected.
 
 ### Data safety
 - **LERC never writes an empty file again.** LERC cannot store complex (SAR), 64-bit integer, Float16, 1-bit or 12-bit

@@ -10,7 +10,7 @@ item or to suggest another.
   tiles and STAC items, watch folders and compare two rasters. Next: their place in the interface.
 - **Before-and-after swipe in Inspect.** A split view with synchronised zoom, plus a map of the difference
   between the original and a lossy output. The measurements exist (`compare`); the view does not.
-- **Native app window (prototype on the `native-window` branch, December 2026).** Today the interface
+- **Native app window (prototype, included since 1.2.0).** Today the interface
   runs in an Edge / Chrome `--app` window over a local web server, with Tk for the file dialogs. The
   interface itself stays as it is (HTML, CSS and JavaScript). What changes is the window: pywebview
   shows it in a native window through WebView2, the Edge engine built into Windows, with its own
@@ -20,8 +20,6 @@ item or to suggest another.
   JavaScript-to-Python bridge in place of the HTTP API, keeping the server for Linux and the command
   line. Not planned: Electron or Tauri (a rewrite of the packaging for little gain) or Qt (a rewrite
   of the interface).
-- **QGIS plugin on plugins.qgis.org.** Submitted (version 1.2.0) and in review. The headless test passes on QGIS 3.44
-  and 4.4.
 - **All-in-one Windows download: preview built (December 2026).** For PCs with neither QGIS nor
   Python. The unsigned zip is now built and smoke-tested by `tools/build_windows.ps1` and the
   "Windows download" workflow (see [development.md](development.md)). Still to do: try it on PCs

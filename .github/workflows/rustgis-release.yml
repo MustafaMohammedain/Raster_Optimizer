@@ -83,7 +83,9 @@ jobs:
           PACKAGE="dist/raster-optimizer-${VERSION}.rgplugin"
           ENTRY="dist/raster-optimizer.json"
           SHA=$(sha256sum "$PACKAGE" | cut -d' ' -f1)
+          NOTES=".github/release-notes/${GITHUB_REF_NAME}.md"     # written by hand for each release, optional
           {
+            if [[ -f "$NOTES" ]]; then cat "$NOTES"; echo; fi
             echo "## RustGIS Plugin (\`raster-optimizer\` v${VERSION})"
             echo
             echo "This plugin is not sandboxed: it runs as a Python process plugin on RustGIS Desktop and \`rustgis-cli\`."

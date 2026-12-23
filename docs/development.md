@@ -143,7 +143,8 @@ The app and the plugin share one version number.
 
 1. Set `__version__` in `rasteropt/__init__.py`, and `version` and `changelog` in
    `qgis/raster_optimizer/metadata.txt`.
-2. Add the changes to `CHANGELOG.md`.
+2. Add the changes to `CHANGELOG.md`, and write the text of the release page in
+   `.github/release-notes/v<version>.md`. The release workflow puts it above the RustGIS section.
 3. Run the tests on a PC with GDAL, and the plugin's test with a QGIS Python
    ([qgis/README.md](../qgis/README.md#build-and-test)).
 4. Retake the screenshots in `docs/images/` if the interface changed.

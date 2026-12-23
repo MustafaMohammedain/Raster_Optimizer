@@ -1,7 +1,7 @@
 """Smoke test for the Windows bundle. Run it with the bundled python\\python.exe and a clean
 environment (tools/build_windows.ps1 -Test does this):
 
-    "Raster Optimizer 1.2.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
+    "Raster Optimizer 1.3.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
 
 Checks that everything the app needs comes from the bundle: GDAL (with the COG driver), Tk for the
 file dialogs, numpy, the app itself, a real conversion through the command line, and that the app
