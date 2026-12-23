@@ -41,7 +41,7 @@ jobs:
           activate-environment: rasteropt
 
       - name: Install GDAL, rasterio and pytest
-        run: conda install -y gdal numpy rasterio pytest
+        run: conda install -y gdal numpy rasterio pyogrio pytest
 
       - name: Show versions
         run: |
@@ -54,6 +54,12 @@ jobs:
 
       - name: RustGIS plugin tests
         run: pytest -q -rs rustgis/tests/
+
+      - name: Interface tests in a browser
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+          pytest -q -rs tests/browser/
 
   plugin-checks:
     name: QGIS plugin checks (Bandit, detect-secrets, flake8)

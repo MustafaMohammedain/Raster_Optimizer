@@ -92,6 +92,15 @@ def _as_bool(raw: Any, default: bool = False) -> bool:
     return bool(raw)
 
 
+def _clip_options(req: Request) -> dict[str, Any]:
+    """The clip settings of a request, as optimize_one_cog takes them."""
+    get = req.params.get
+    return dict(clip_path=_as_text(get("clip_path")), clip_layer=_as_text(get("clip_layer")),
+                clip_where=_as_text(get("clip_where")), clip_mode=_as_text(get("clip_mode"), "auto"),
+                clip_nodata=_as_text(get("clip_nodata")), clip_crop=_as_bool(get("clip_crop"), True),
+                clip_all_touched=_as_bool(get("clip_all_touched"), False))
+
+
 def _record_last_output(path: str) -> None:
     payload = {
         "path": str(Path(path).resolve()),
@@ -378,15 +387,18 @@ def _tool_optimize_cog(req: Request) -> ToolOutput:
         effort=_as_text(req.params.get("effort"), "balanced"),
         quality=_as_int(req.params.get("quality"), 80, "quality"),
         max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+        max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
         keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
         blocksize=_as_int(req.params.get("blocksize"), 512, "blocksize"),
         overviews=_as_bool(req.params.get("overviews"), True),
         resampling=_as_text(req.params.get("resampling"), "AUTO"),
         mask_black=_as_bool(req.params.get("mask_black"), False),
+        **_clip_options(req),
         pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
         pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
         sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+        nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         progress=host.progress,
     )
     _record_last_output(res["output"])
@@ -456,15 +468,18 @@ def _tool_optimize_folder(req: Request) -> ToolOutput:
                 effort=_as_text(req.params.get("effort"), "balanced"),
                 quality=_as_int(req.params.get("quality"), 80, "quality"),
                 max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+                max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
                 keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
                 blocksize=_as_int(req.params.get("blocksize"), 512, "blocksize"),
                 overviews=_as_bool(req.params.get("overviews"), True),
                 resampling=_as_text(req.params.get("resampling"), "AUTO"),
                 mask_black=_as_bool(req.params.get("mask_black"), False),
+                **_clip_options(req),
                 pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
                 pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
                 sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+                nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
             )
             done += 1
             last_out = res["output"]
@@ -515,6 +530,7 @@ def _tool_compress_geotiff(req: Request) -> ToolOutput:
         zstd_level=_as_int(req.params.get("zstd_level"), 9, "zstd_level"),
         quality=_as_int(req.params.get("quality"), 85, "quality"),
         max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+        max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
         keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
         predictor=_as_text(req.params.get("predictor"), "auto"),
         tiled=_as_bool(req.params.get("tiled"), True),
@@ -524,6 +540,7 @@ def _tool_compress_geotiff(req: Request) -> ToolOutput:
         keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
         fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
         sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+        nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         progress=host.progress,
     )
     if res["status"] == "SKIPPED_LARGER":
@@ -598,6 +615,7 @@ def _tool_compress_folder(req: Request) -> ToolOutput:
                 zstd_level=_as_int(req.params.get("zstd_level"), 9, "zstd_level"),
                 quality=_as_int(req.params.get("quality"), 85, "quality"),
                 max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+                max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
                 keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
                 predictor=_as_text(req.params.get("predictor"), "auto"),
                 tiled=_as_bool(req.params.get("tiled"), True),
@@ -607,6 +625,7 @@ def _tool_compress_folder(req: Request) -> ToolOutput:
                 keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
                 fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
                 sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+                nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
             )
             if res["status"] == "SKIPPED_LARGER":
                 skipped += 1
@@ -697,15 +716,18 @@ def _cmd_optimize_active_cog(req: Request) -> dict[str, Any]:
             effort=_as_text(req.params.get("effort"), "balanced"),
             quality=_as_int(req.params.get("quality"), 80, "quality"),
             max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+            max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
             keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
             blocksize=_as_int(req.params.get("blocksize"), 512, "blocksize"),
             overviews=_as_bool(req.params.get("overviews"), True),
             resampling=_as_text(req.params.get("resampling"), "AUTO"),
             mask_black=_as_bool(req.params.get("mask_black"), False),
+            **_clip_options(req),
             pixel_size=_as_opt_float(req.params.get("pixel_size"), "pixel_size"),
             pixel_resampling=_as_text(req.params.get("pixel_resampling"), "AUTO"),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
             sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+            nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         )
         resolved = Path(res["output"]).resolve()
         _record_last_output(str(resolved))
@@ -775,6 +797,7 @@ def _cmd_compress_active(req: Request) -> dict[str, Any]:
             zstd_level=_as_int(req.params.get("zstd_level"), 9, "zstd_level"),
             quality=_as_int(req.params.get("quality"), 85, "quality"),
             max_z_error=_as_nonneg_float(req.params.get("max_z_error"), 0.0, "max_z_error"),
+            max_z_error_unit=_as_text(req.params.get("max_z_error_unit"), "file"),
             keep_lossless_lerc=bool(req.params.get("keep_lossless_lerc", False)),
             predictor=_as_text(req.params.get("predictor"), "auto"),
             tiled=_as_bool(req.params.get("tiled"), True),
@@ -784,6 +807,7 @@ def _cmd_compress_active(req: Request) -> dict[str, Any]:
             keep_smaller=_as_bool(req.params.get("keep_smaller"), False),
             fourth_band=_as_text(req.params.get("fourth_band"), "auto"),
             sparse_tiles=_as_bool(req.params.get("sparse_tiles"), False),
+            nodata_mask=_as_bool(req.params.get("nodata_mask"), False),
         )
         if res["status"] == "SKIPPED_LARGER":
             msg = f"Kept Original: {layer_name}\n" + "\n".join(f"  - {n}" for n in res["notes"])

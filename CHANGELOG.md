@@ -3,6 +3,93 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## 1.3.0 — 2026-12-23
+
+**Please update if you use LERC.** Versions 1.0.4 to 1.2.0 have two faults in it, described first below. Source
+files were never changed, and outputs written with other codecs are not affected.
+
+### Data safety
+- **LERC never writes an empty file again.** LERC cannot store complex (SAR), 64-bit integer, Float16, 1-bit or 12-bit
+  data. GDAL then prints an error, writes zeros and still returns a file, and versions 1.0.4 to 1.2.0 reported that file
+  as done and checked. The app blocked only complex rasters, and 1-bit rasters in Optimize, when they were
+  added one by one. These rasters are now refused with the reason, in the app, the command line and both plugins,
+  and Auto-route with Lossy keeps Float16 lossless.
+- **Every output is compared with its source in up to 25 windows of pixels** before it is saved, besides size, bands,
+  data type, georeferencing and NoData. It took 0.1 to 0.4 s on rasters of 13 to 64 megapixels.
+- **A clipped DEM keeps its height unit.** GDAL drops the unit of a band when it crops; a DEM in feet could come out of
+  the clip without its "ft". (A unit stored in the vertical coordinate system was kept.)
+- **12-bit rasters no longer fail** with DEFLATE, ZSTD or LZW: they are written without a predictor.
+- **Lossy LERC no longer turns NoData into elevations.** LERC rounds NoData pixels like any other, so a
+  NoData value above the data (`9999`, `32767`) or inside its range (`0` on a coastal DEM) could come back
+  as 9998.99. On a 13-megapixel DEM with NoData `9999`, 23,210 of 3,967,391 NoData pixels became
+  elevations, and the output still passed its check. The *DEM ±1 cm* preset, LERC with a max error and
+  Auto-route with Lossy were affected, in the app, the command line and both plugins. The NoData pixels of
+  such an output are now compared with the source one by one; if any moved, the raster is written lossless
+  instead and the log says so. A NoData value below the data (such as `-9999`), and NaN, keep LERC. The check
+  took 1.5 s on a 12000 x 12000 DEM that took 6.2 s to write.
+
+### Auto-route and presets
+- **Auto-route with Lossy always uses the documented 1 cm.** It used the hidden LERC max error, so 0.5
+  typed for one DEM was also used for the next batch under Auto-route.
+- **The Auto-route banner names LERC when DEMs are written lossy.** It said ZSTD in both cases.
+- **The 4th-band choice reaches the queue and the size estimate.** *Data* still showed JPEG, and
+  *Transparency* showed "ZSTD, lossless" for a raster that was then written as JPEG.
+- **Auto-route warns about NoData edges** when it picks JPEG for a raster with NoData, as the RGB Ortho
+  preset does.
+- **Class maps without a palette keep their codes in the overviews.** Overview resampling *Auto* averaged
+  them, so 1.5-7.8% of the overview pixels of a land-cover map held codes that do not exist. One integer
+  band with at most 50 values in patches now gets nearest neighbour, also for a new pixel size. Images and
+  ordinary DEMs are averaged as before. In the app, the command line and both plugins.
+- **One preset is active at a time.** In Compress, Thematic and Max Archive lit up together, and both were
+  named Max Archive. A preset picked in Optimize is now followed in Compress, and the other way round.
+- **Smaller Compress outputs without tiling:** strips are 64 rows high instead of GDAL's 8 KB (often one row).
+  A Float32 DEM within 1 cm went from 24.1 to 18.8 MB, a palette map from 0.14 to 0.08 MB. The size
+  estimate for the test files is now within 5% (it was up to 43% too low).
+- The log header names Auto-route and the real overview resampling. The size estimate resamples to a new
+  pixel size the way the writer does.
+
+### New
+- **LERC max error in cm**, converted for each raster from the height unit in the file: 1 cm is 0.0328 on a DEM in
+  feet. Auto-route with Lossy and the lossy *DEM* preset use it; before, they wrote 0.01 of the file's own unit, about 3 mm on a
+  DEM in feet. *raster's units* keeps the old meaning, and settings saved earlier keep theirs. Also in QGIS, RustGIS and the command
+  line (`--max-z-error 1cm`).
+- **Auto-route with Lossy is gentle with small values.** A float raster that names no height unit and whose values span
+  less than 2.5 (reflectance, NDVI) gets a max error of 0.0001 instead of 0.01. On a Landsat reflectance scene 0.01 meant a mean error
+  of 2.2%, and 0.0001 means 0.02%.
+- **Exact NoData edges for JPEG and WebP** (off by default): the NoData area is stored as an on/off mask. On an RGB test
+  image, 31,438 edge pixels were wrong without it and none with it, for 2% more bytes.
+- **Command line:**
+  - `--dry-run` prints the output name, codec and estimated size of each raster and writes nothing; `--report` saves
+    the result of each raster as JSON or CSV.
+  - `--bands`, `--drop-opaque-alpha`, `--to-8bit` and `--set-nodata` pick bands, scale for viewing and give every
+    raster one NoData value. With `--set-nodata -9999`, a DEM whose NoData is 9999 can use lossy LERC safely.
+  - `--mosaic` merges rasters on the same grid, `--split` writes a grid of tiles. Gaps never look like data.
+  - `--to-crs` converts to another coordinate system and `--web-tiles` aligns a COG to the tile grid of web maps.
+  - `--stac` writes a STAC 1.1.0 item beside each output; `--watch` processes new rasters in a folder as they are completed.
+  - `compare` measures the difference between two rasters, pixel by pixel, and can write it as a raster.
+- **RustGIS: clip to polygons**, with the rules of the desktop app and the same pixels. Needs `pyogrio`, which
+  RustGIS installs with the plugin.
+
+### Size estimate
+- **JPEG of a raster with an alpha band** was estimated about three times too large. The main cause, a large alpha band
+  taken as data, was fixed in 1.2.0; the case of partial transparency is fixed now.
+
+### Tests
+- The interface is tested in a real browser (`tests/browser`), from the click to the written file.
+
+### GDAL environments
+- **The newest GDAL that works is used** when a PC has several. Before, the first folder in alphabetical
+  order won, which is usually the oldest QGIS. Order: has the COG driver, is a normal release (not a
+  development build or a withdrawn one), can write the codecs the presets use, then the version.
+- **Your own choice stays.** An environment picked in the GDAL dialog, or saved by an earlier version, is
+  never replaced; the app says when a newer one is installed. An automatic choice moves to a newer GDAL at
+  the next start. The command line keeps the saved environment, so scripts do not change GDAL by themselves,
+  and the Windows download keeps the GDAL it was tested with.
+- **Each environment must pass a write test.** One with a missing PROJ database used to count as usable, and
+  then every Optimize run failed.
+- **A `PROJ_LIB` set by another program no longer gets in the way.** When the write test fails because of it, the
+  GDAL is used with its own PROJ and GDAL data.
+
 ## 1.2.0 — 2026-12-20
 
 - **Native app window (prototype):** `--native` opens the same interface in a window of its own

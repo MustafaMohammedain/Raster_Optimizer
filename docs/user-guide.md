@@ -137,24 +137,33 @@ A folder row sums up its rasters after a batch, for example **3 of 3 done**.
 |---|---|---|
 | **Auto-route** | A codec per raster, by its data | A codec per raster, by its data |
 | **RGB Ortho** | JPEG quality 80, 512 px tiles | JPEG quality 85 |
-| **DEM / DSM** | ZSTD at Balanced level, 512 px tiles, average overviews | ZSTD level 6 |
+| **DEM** (Lossless) | ZSTD at Balanced level, 512 px tiles, average overviews | ZSTD level 6 |
+| **DEM** (Lossy) | LERC+DEFLATE, every pixel within 1 cm, 512 px tiles, average overviews | LERC+DEFLATE within 1 cm |
 | **Thematic** | DEFLATE at Smallest level, 256 px tiles, nearest-neighbour overviews | DEFLATE level 9 |
 | **Max Archive** | DEFLATE at Smallest level, 512 px tiles | DEFLATE level 9 |
 
-When your GDAL build has no ZSTD, DEM / DSM uses DEFLATE.
+Choose **Lossless** or **Lossy** first: only the presets of that type are shown. When your GDAL build has
+no ZSTD, the lossless DEM preset uses DEFLATE. A preset picked in one workspace is followed in the other,
+with that workspace's values.
 
 When you change a setting after choosing a preset, the panel says **Modified**, with a **Reset**
 link. **+ Save** stores the current settings under your own name; they appear as chips
 under the tabs.
 
-**Auto-route** picks the codec per raster:
-- 8-bit RGB, or RGB plus an alpha band → JPEG;
-- floating-point rasters, such as DEMs → ZSTD with the floating-point predictor;
-- palette and 1-bit maps → DEFLATE;
-- everything else, including RGB + NIR → lossless ZSTD.
+**Auto-route** picks the codec per raster, within the type you chose:
+
+| Raster | Lossless | Lossy |
+|---|---|---|
+| 8-bit RGB, or RGB plus an alpha band | ZSTD | JPEG |
+| Floating point, such as DEMs | ZSTD with the floating-point predictor | LERC+DEFLATE within 0.01 of the raster's unit |
+| Palette and 1-bit maps | DEFLATE | DEFLATE (lossless) |
+| Everything else, including RGB + NIR | ZSTD | ZSTD (lossless) |
 
 ZSTD becomes DEFLATE when your GDAL build has no ZSTD. A 4th band counts as transparency only when
-it is marked as alpha and holds mostly 0 and 255; otherwise the raster stays lossless.
+it is marked as alpha and holds nothing but 0 and 255; otherwise the raster stays lossless.
+
+The Lossy limit of 0.01 is meant for elevations in metres. On floating-point data with small values, such
+as reflectance or NDVI (0 to 1), 0.01 is a large error: choose Lossless for those.
 
 **Compression**, **Tiling & Overviews** and **Transforms** are rows that open on a click. A closed
 row shows its current setting, for example "512 px · overviews on". Rows stay open or closed as you
@@ -163,10 +172,15 @@ leave them.
 **Compression.**
 - **Codec**: DEFLATE, ZSTD, LZW, JPEG, WebP, LERC, LERC+DEFLATE or LERC+ZSTD. ZSTD, WebP and the
   LERC codecs are greyed out when your GDAL build lacks them.
-- **LERC max error**: maximum allowed error per pixel in the raster's units (`0` = lossless; e.g.
-  `0.01` = 1 cm on metric DEMs), with quick chips for `0`, `0.001`, `0.01` and `0.1`. Note: some
+- **LERC max error**: maximum allowed error per pixel (`0` = lossless). In **cm**, it is converted for each
+  raster from the height unit stored in the file (metres, feet, US survey feet); a file that names no
+  height unit is taken as metres. **raster's units** uses the number as it is, for data that is not a height, such
+  as temperature. LERC stores 8 to 32-bit integers, Float32 and Float64; other data (complex, 64-bit, 1-bit)
+  is refused. Note: some
   readers (such as GeoServer's default imageio-ext GeoTIFF reader) need the GDAL-backed reader to open
   LERC files.
+- **Exact NoData edges** (JPEG, WebP; shown when a raster has a NoData value): stores the NoData area as an
+  on/off mask beside the image instead of a pixel value, so no fringe of wrong pixels is left along it.
 - Optimize: **Compression level** (Fast, Balanced, Smallest) for DEFLATE, ZSTD, LERC+DEFLATE and
   LERC+ZSTD.
 - Compress: **DEFLATE level** (1–9) for DEFLATE / LERC+DEFLATE, and **ZSTD level** (1–22) for ZSTD /
@@ -178,8 +192,10 @@ leave them.
 
 **Tiling & Overviews.**
 - Optimize always tiles. Choose the **tile size** (256 to 2048 px) and whether to **build
-  overview pyramids**, with their resampling. **Auto** uses nearest neighbour for palette and 1-bit
-  rasters, and average otherwise.
+  overview pyramids**, with their resampling. **Auto** uses nearest neighbour for class maps, Lanczos for
+  8-bit RGB, and average otherwise. A class map is a raster with a palette, a 1-bit raster, or a single
+  integer band with at most 50 values in patches (land cover or a mask saved without its palette). For a
+  class map with more classes, or a very speckled one, use the Thematic preset.
 - In Compress, tiling and overviews are off by default. Turn on **internal tiling** and
   **overviews** in this row if you want them.
 
@@ -257,7 +273,10 @@ Rasters you add during a batch are marked **Next batch**. Click **Queue … for 
 batch bar to run them as soon as the current batch ends.
 
 Each output is written to a temporary file, checked against its source, and only then saved under
-its name. The check covers size, bands, data type, coordinate system, geotransform and NoData.
+its name. The check covers size, bands, data type, coordinate system, geotransform and NoData, and compares
+up to 25 windows of pixels with the source. With lossy
+LERC it also compares which pixels are NoData; if the max error moved any, the raster is written lossless
+instead.
 
 ### Results and log
 
@@ -372,8 +391,8 @@ used.
 `libzstd` for `LERC+ZSTD`). Choose another environment in the GDAL dialog, or use DEFLATE or JPEG.
 
 **"NoData edges" warning.** JPEG and WebP change pixel values next to NoData areas, so a thin edge
-may no longer match the NoData value. Use a lossless codec, or Auto-route, for rasters where exact
-NoData matters.
+may no longer match the NoData value. Turn on **Exact NoData edges** under Compression to store NoData as a
+mask, or use a lossless codec.
 
 **A batch ended as "Done with errors".** At least one file failed. Its row in Results and the Log
 say why. The other outputs were checked and saved.

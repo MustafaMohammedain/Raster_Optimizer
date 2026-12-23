@@ -57,6 +57,14 @@ FOURTH_BAND = [("auto", "Auto (from how band 4 is marked and what it holds)"),
                ("alpha", "Transparency: use band 4 as the mask")]
 
 
+# Unit of the LERC max error (engine.common.max_error_setting). The raster's own units stay first: models
+# saved before there was a choice were made with them.
+ERROR_UNITS = [("file", "The raster's own units"),
+               ("cm", "cm, converted to each raster's height unit"),
+               ("m", "m, converted to each raster's height unit"),
+               ("ft", "ft, converted to each raster's height unit")]
+
+
 def gtiff_codecs():
     """The TIFF codecs the GDAL of this QGIS can write, read from the GTiff driver itself (the
     same check as the Codec Advisor's). LERC_ZSTD needs both LERC and ZSTD."""
@@ -138,18 +146,35 @@ class EngineAlgorithm(QgsProcessingAlgorithm):
             behavior=folder_behavior(), optional=True))
         self.addParameter(QgsProcessingParameterBoolean(self.RECURSIVE, "Include subfolders", False))
 
+    MAX_Z_ERROR = "MAX_Z_ERROR"
+    MAX_Z_ERROR_UNIT = "MAX_Z_ERROR_UNIT"
+
+    def add_max_error_parameters(self):
+        self.addParameter(QgsProcessingParameterNumber(
+            self.MAX_Z_ERROR, "LERC max error per pixel (0 = lossless)", double_type(), 0.0, minValue=0.0))
+        self.addParameter(QgsProcessingParameterEnum(
+            self.MAX_Z_ERROR_UNIT, "Unit of the LERC max error", [t for _, t in ERROR_UNITS], defaultValue=0))
+
+    def max_error_cfg(self, parameters, context):
+        return dict(max_z_error=self.parameterAsDouble(parameters, self.MAX_Z_ERROR, context),
+                    max_z_error_unit=ERROR_UNITS[self.parameterAsEnum(parameters, self.MAX_Z_ERROR_UNIT, context)][0])
+
     FOURTH_BAND = "FOURTH_BAND"
     SPARSE_TILES = "SPARSE_TILES"
+    NODATA_MASK = "NODATA_MASK"
 
     def add_band_parameters(self):
-        """4th band and sparse tiles: the same advanced settings in both tools."""
+        """4th band, exact NoData edges and sparse tiles: the same advanced settings in both tools."""
         self.addParameter(advanced(QgsProcessingParameterEnum(
             self.FOURTH_BAND, "4th band of 8-bit 4-band rasters", [t for _, t in FOURTH_BAND], defaultValue=0)))
+        self.addParameter(advanced(QgsProcessingParameterBoolean(
+            self.NODATA_MASK, "Exact NoData edges for JPEG and WebP (store NoData as an on/off mask)", False)))
         self.addParameter(advanced(QgsProcessingParameterBoolean(
             self.SPARSE_TILES, "Leave out empty tiles (sparse files; nodata or fully transparent)", False)))
 
     def band_cfg(self, parameters, context):
         return dict(fourth_band=FOURTH_BAND[self.parameterAsEnum(parameters, self.FOURTH_BAND, context)][0],
+                    nodata_mask=self.parameterAsBool(parameters, self.NODATA_MASK, context),
                     sparse_tiles=self.parameterAsBool(parameters, self.SPARSE_TILES, context))
 
     def add_output_parameters(self):

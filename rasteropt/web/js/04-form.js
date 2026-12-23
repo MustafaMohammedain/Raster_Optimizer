@@ -15,14 +15,23 @@ function markDryRunStale() {
   scheduleEstimate();
 }
 
+// The raster as the engine sees it after the "4th band" choice (rasteropt/verify.py apply_fourth_band).
+function withFourthBand(inf, choice) {
+  if (!inf || !inf.ok || inf.bands !== 4 || inf.dtype !== 'Byte') return inf;
+  if (choice === 'data' && inf.alpha_last) return { ...inf, alpha_last: false, alpha_suspect: false };
+  if (choice === 'alpha' && !inf.alpha_last) return { ...inf, alpha_last: true, alpha_suspect: inf.band4_binary === false };
+  return inf;
+}
+
 // Same rule as the engine (rasteropt/common.py route_codec): a 4th band is
 // only transparency when it is marked as alpha - RGB + NIR stays lossless.
 function routedCodecFor(inf, form = S.form) {
   if (!inf || !inf.ok) return null;
+  inf = withFourthBand(inf, form.fourth_band);
   const zstdOk = !S.engine || !!S.engine.zstd;
   if (inf.has_color_table || inf.nbits === 1) return 'DEFLATE';
   // DEMs: LERC within 1 cm when Lossy is chosen, otherwise lossless (same rule as common.route_codec)
-  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return form.quality_mode === 'lossy' ? 'LERC_DEFLATE' : (zstdOk ? 'ZSTD' : 'DEFLATE');
+  if (['Float16', 'Float32', 'Float64'].includes(inf.dtype)) return (form.quality_mode === 'lossy' && LERC_DTYPES.has(inf.dtype)) ? 'LERC_DEFLATE' : (zstdOk ? 'ZSTD' : 'DEFLATE');
   if (form.quality_mode !== 'lossless' && inf.dtype === 'Byte'
       && (inf.bands === 3 || (inf.bands === 4 && inf.alpha_last && !inf.alpha_suspect))) return 'JPEG';
   return zstdOk ? 'ZSTD' : 'DEFLATE';
@@ -86,7 +95,10 @@ function syncFormToDom() {
   $$('#zstdChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === Number(f.zstd_level)));
   $$('#jqChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === Number(f.jpeg_quality)));
   const mzeNum = Number(f.max_z_error || 0);
-  $$('#mzeChips button').forEach(b => b.classList.toggle('on', Number(b.dataset.val) === mzeNum));
+  $$('#mzeChips button').forEach((b, i) => {
+    b.dataset.val = b.textContent = (f.max_z_error_unit === 'cm' ? [0, 0.1, 1, 10] : [0, 0.001, 0.01, 0.1])[i];
+    b.classList.toggle('on', Number(b.dataset.val) === mzeNum);
+  });
   $$('input[type="range"]').forEach(paintRange);
   syncChoiceAria();
 
@@ -99,6 +111,17 @@ function syncFormToDom() {
   renderDiskBudget();
   renderRunState();
   renderTelemetry();
+}
+
+// What the max error means in the float rasters of the queue: their height unit comes from the file.
+function heightUnitNote(f) {
+  const infs = S.files.map(x => !x.isdir && S.finfo[fkey(x.path)]).filter(i => i && i.ok && /^Float/.test(i.dtype || ''));
+  if (!infs.length) return '';
+  const known = [...new Map(infs.filter(i => i.unit_metres).map(i => [i.unit, i.unit_metres]))];
+  if (f.max_z_error_unit !== 'cm') return known.length === 1 && infs.every(i => i.unit_metres) ? `. In these files: ${known[0][0]}` : '';
+  const parts = known.filter(([, m]) => m !== 1).map(([name, m]) => `${Number((f.max_z_error / 100 / m).toPrecision(3))} ${name}`);
+  if (infs.some(i => !i.unit_metres)) parts.push('metres assumed where the file names no height unit');
+  return parts.length ? '. In these files: ' + parts.join('; ') : '';
 }
 
 function renderFormVisibility() {
@@ -162,6 +185,9 @@ function renderFormVisibility() {
     b.title = txt ? `${codecLabel(comp)} ${txt}` : '';
   });
   $('#autoRgbRule').textContent = f.quality_mode === 'lossless' ? 'RGB / RGBA → ZSTD (lossless)' : 'RGB / RGBA → JPEG';
+  const zstdName = (eng && !eng.zstd) ? 'DEFLATE' : 'ZSTD';
+  $('#autoDemRule').textContent = f.quality_mode === 'lossy' ? `Float (DEM) \u2192 LERC+DEFLATE \u00b1${AUTO_LOSSY_MZE} ${AUTO_LOSSY_UNIT} (lossy)`
+    : `Float (DEM) \u2192 ${zstdName} (P3)`;
   $('#rowCodec').style.display = auto ? 'none' : '';
 
   // codec buttons: the chosen Lossless / Lossy group, the advanced ones only when asked for
@@ -188,12 +214,15 @@ function renderFormVisibility() {
   // the 4th-band choice only matters for 4-band 8-bit rasters (or when it was changed)
   const fourth = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.bands === 4 && i.dtype === 'Byte'; });
   $('#rowFourthBand').style.display = (fourth || (S.form.fourth_band || 'auto') !== 'auto') ? '' : 'none';
+  // exact NoData edges: for JPEG / WebP over a raster with a NoData value
+  const lossyNoData = S.files.some(x => { const i = !x.isdir && S.finfo[fkey(x.path)]; return i && i.ok && i.nodata != null && !i.alpha_last && LOSSY.has(auto ? routedCodecFor(i, f) : comp); });
+  $('#rowNodataMask').style.display = (lossyNoData || f.nodata_mask) ? '' : 'none';
   $('#rowPredictor').style.display = (!isCog && !auto && !isLossy && !isLerc) ? '' : 'none';
 
   const mzeVal = Number(f.max_z_error || 0);
   $('#mzeWhisper').textContent = (isFinite(mzeVal) && mzeVal > 0)
-    ? `Error-bounded (±${mzeVal} per pixel · lossy)`
-    : 'Enter a max error above 0 (e.g. 0.001 = 1 mm, 0.01 = 1 cm for a metric DEM)';
+    ? `Error-bounded (±${mzeText(f)} per pixel · lossy)${heightUnitNote(f)}`
+    : `Enter a max error above 0 (e.g. ${f.max_z_error_unit === 'cm' ? '0.1 = 1 mm, 1 = 1 cm' : '0.01'})`;
 
   // Tiling & Overviews: Open card in Optimize, Collapsed fold (Off by default) in Compress
   $('#cardTileCog').hidden = !isCog;
@@ -212,7 +241,7 @@ function renderFormVisibility() {
   const vis = id => $(id).style.display !== 'none';
   const codecName = codecLabel(comp);
   const cparts = auto ? [] : [codecName];
-  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeVal}` : 'lossless');
+  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeText(f)}` : 'lossless');
   if (vis('#rowEffort')) cparts.push({ fast: 'Fast', balanced: 'Balanced', max: 'Smallest' }[f.effort] || f.effort);
   if (vis('#rowZlevel')) cparts.push(auto ? `DEFLATE ${f.zlevel}` : `level ${f.zlevel}`);
   if (vis('#rowZstdLevel')) cparts.push(auto ? `ZSTD ${f.zstd_level}` : `level ${f.zstd_level}`);
@@ -263,7 +292,7 @@ function renderWhispers() {
   const ovrPick = inspected.length
     ? (() => {
       // same rule as rasteropt/common.py auto_overview_resampling
-      const picks = new Set(inspected.map(i => (i.has_color_table || i.nbits === 1) ? 'Nearest'
+      const picks = new Set(inspected.map(i => (i.has_color_table || i.nbits === 1 || i.class_like) ? 'Nearest'
         : (i.dtype === 'Byte' && (i.bands === 3 || i.bands === 4)) ? 'Lanczos' : 'Average'));
       return `→ ${[...picks].join(' / ')}`;
     })()
@@ -289,7 +318,7 @@ function buildOptsPreview() {
     opts.push('-of COG', `COMPRESS=${f.auto_route ? 'AUTO(per-file)' : f.compression}`, `BLOCKSIZE=${f.blocksize}`, `BIGTIFF=${f.bigtiff}`);
     if (f.auto_route || LOSSY.has(f.compression)) opts.push(`QUALITY=${f.jpeg_quality}`);
     if (!f.auto_route && LERC.has(f.compression)) {
-      opts.push(`MAX_Z_ERROR=${f.max_z_error}`);
+      opts.push(`MAX_Z_ERROR=${mzeText(f)}`);
       if (f.compression === 'LERC_DEFLATE' || f.compression === 'LERC_ZSTD') {
         const lv = f.compression === 'LERC_ZSTD' ? { fast: 1, balanced: 3, max: 9 }[f.effort]
                  : { fast: 1, balanced: 6, max: 9 }[f.effort];
@@ -304,7 +333,7 @@ function buildOptsPreview() {
     if (f.overviews) {
       opts.push(`OVERVIEW_RESAMPLING=${f.resampling}`);
       if (!f.auto_route && LERC.has(f.compression)) {
-        opts.push(`OVERVIEW_COMPRESS=${f.compression}`, `MAX_Z_ERROR_OVERVIEW=${f.max_z_error}`);
+        opts.push(`OVERVIEW_COMPRESS=${f.compression}`, `MAX_Z_ERROR_OVERVIEW=${mzeText(f)}`);
       }
     } else {
       opts.push('OVERVIEWS=NONE');
@@ -320,7 +349,7 @@ function buildOptsPreview() {
     if (f.auto_route || f.compression === 'JPEG') opts.push(`JPEG_QUALITY=${f.jpeg_quality}`, 'PHOTOMETRIC=YCBCR');
     else if (f.compression === 'WEBP') opts.push(`WEBP_LEVEL=${f.jpeg_quality}`);
     if (!f.auto_route && LERC.has(f.compression)) {
-      opts.push(`MAX_Z_ERROR=${f.max_z_error}`);
+      opts.push(`MAX_Z_ERROR=${mzeText(f)}`);
     } else if (f.auto_route || !LOSSY.has(f.compression)) {
       opts.push(`PREDICTOR=${f.auto_route ? 'AUTO' : String(f.predictor).toUpperCase()}`);
     }
@@ -330,7 +359,7 @@ function buildOptsPreview() {
     if (f.sparse_tiles) opts.push('SPARSE_OK=TRUE');
     if (f.overviews) {
       opts.push(`OVERVIEWS=INTERNAL(${f.resampling})`);
-      if (!f.auto_route && LERC.has(f.compression)) opts.push(`MAX_Z_ERROR_OVERVIEW=${f.max_z_error}`);
+      if (!f.auto_route && LERC.has(f.compression)) opts.push(`MAX_Z_ERROR_OVERVIEW=${mzeText(f)}`);
     }
   }
   opts.push(`NUM_THREADS=${f.multithread ? 'ALL_CPUS' : '1'}`);
@@ -339,12 +368,25 @@ function buildOptsPreview() {
 
 function renderOptPreview() { $('#optPreview').textContent = buildOptsPreview(); }
 
-function applyPreset(key) {
-  const p = PRESETS[key];
-  if (!p) return;
-  const patch = { ...(p[S.form.mode] || p.cog), auto_route: false, type_chosen: true };
+// What a preset sets in one workspace, with DEFLATE where this GDAL has no ZSTD.
+function presetPatch(key, mode) {
+  const patch = { ...(PRESETS[key][mode] || PRESETS[key].cog) };
   if (patch.compression === 'ZSTD' && S.engine && !S.engine.zstd) patch.compression = 'DEFLATE';
-  Object.assign(S.form, patch);
+  return patch;
+}
+
+// The preset the current settings follow, or null. In Compress, Thematic and Max Archive set the same
+// values: the one that was clicked wins.
+function activePreset() {
+  if (S.form.auto_route) return null;
+  const hits = Object.keys(PRESETS).filter(k =>
+    Object.entries(presetPatch(k, S.form.mode)).every(([pk, pv]) => String(S.form[pk]) === String(pv)));
+  return hits.includes(S.lastPreset) ? S.lastPreset : (hits[0] || null);
+}
+
+function applyPreset(key) {
+  if (!PRESETS[key]) return;
+  Object.assign(S.form, presetPatch(key, S.form.mode), { auto_route: false, type_chosen: true });
   S.lastPreset = key;
   markDryRunStale();
   syncFormToDom();
@@ -353,18 +395,11 @@ function applyPreset(key) {
 }
 
 function renderPresetState() {
-  const eng = S.engine;
-  let matched = null;
+  const matched = activePreset();
   $$('#presetRail [data-preset]').forEach(btn => {
-    const k = btn.dataset.preset;
-    const p = PRESETS[k][S.form.mode];
-    const eq = !S.form.auto_route && Object.entries(p).every(([pk, pv]) => {
-      if (pk === 'compression' && pv === 'ZSTD' && eng && !eng.zstd) return S.form[pk] === 'DEFLATE';
-      return String(S.form[pk]) === String(pv);
-    });
-    btn.classList.toggle('on', eq);
-    btn.setAttribute('aria-pressed', eq ? 'true' : 'false');
-    if (eq) matched = k;
+    const on = btn.dataset.preset === matched;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   const pname = S.form.auto_route ? 'Auto-route' : matched ? PRESETS[matched].label : 'Custom';
   $('#drawerLbl').textContent = `Configure · ${pname}`;

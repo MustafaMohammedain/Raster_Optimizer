@@ -13,7 +13,11 @@ function effectiveCfg(extra = {}, form = S.form) {
     overviews: isCog ? !!f.overviews : !!f.compress_overviews,
     resampling: isCog ? (f.resampling || 'AUTO') : (f.compress_resampling || 'AUTO'),
     ovr_resampling: isCog ? (f.resampling || 'AUTO') : (f.compress_resampling || 'AUTO'),
-    max_z_error: Math.max(0, Number(f.max_z_error || 0) || 0),
+    // With Auto-route the max-error box is hidden: always the documented 1 cm, never a value left
+    // over from an earlier raster
+    max_z_error: f.auto_route ? (f.quality_mode === 'lossy' ? AUTO_LOSSY_MZE : 0)
+      : Math.max(0, Number(f.max_z_error || 0) || 0),
+    max_z_error_unit: f.auto_route ? AUTO_LOSSY_UNIT : (f.max_z_error_unit || 'file'),
     ...extra,
   };
 }
@@ -22,7 +26,8 @@ function effectiveCfg(extra = {}, form = S.form) {
 const OWN_KEY = 'ro_own_v1';
 function saveOwn() { try { localStorage.setItem(OWN_KEY, JSON.stringify(S.fileOwn)); } catch {} }
 function loadOwn() {
-  try { const v = JSON.parse(localStorage.getItem(OWN_KEY) || '{}'); S.fileOwn = v && typeof v === 'object' ? v : {}; }
+  try { const v = JSON.parse(localStorage.getItem(OWN_KEY) || '{}'); S.fileOwn = {};
+    for (const [k, own] of Object.entries(v && typeof v === 'object' ? v : {})) S.fileOwn[k] = withMzeUnit(own); }
   catch { S.fileOwn = {}; }
 }
 // The batch settings, also while the panel shows one raster's settings.

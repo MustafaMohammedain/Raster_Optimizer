@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import APP_TITLE, __version__, engine
+from . import APP_TITLE, __version__, common, engine
 from .common import CREATE_NO_WINDOW, DEFAULT_FILTER, file_size_bytes, fmt_time, gather_inputs
 
 HERE = Path(__file__).resolve().parent
@@ -635,6 +635,7 @@ class DepsManager:
     def public(self):
         out = []
         cur = engine.norm_path(self.app.engine["python"]) if self.app.engine else None
+        best = engine.best_candidate(self.cands)
         for i, c in enumerate(self.cands):
             info = c.get("info") or {}
             out.append(dict(index=i, kind=c["kind"], python=c["python"], version=info.get("version"),
@@ -648,7 +649,8 @@ class DepsManager:
                             cog_lerc_zstd=bool(info.get("cog_lerc_zstd", info.get("cog") and info.get("lerc") and info.get("zstd"))),
                             validator=bool(info.get("validator")), numpy=bool(info.get("numpy")),
                             psutil=info.get("psutil"), pip=bool(info.get("pip")),
-                            error=info.get("error") or info.get("gdal_error"), ok=engine.candidate_ok(c),
+                            error=info.get("error") or info.get("gdal_error") or info.get("self_test_error"),
+                            ok=engine.candidate_ok(c), best=c is best,
                             current=cur is not None and engine.norm_path(c["python"]) == cur))
         return out
 
@@ -668,7 +670,8 @@ class DepsManager:
             n_ok = sum(1 for c in cands if engine.candidate_ok(c))
             self._log("Found {} interpreter(s), {} with a usable GDAL.".format(len(cands), n_ok))
             if not self.app.engine and n_ok:
-                self.app.set_engine(next(c for c in cands if engine.candidate_ok(c)))
+                self.app.set_engine(engine.best_candidate(cands), "auto")
+            self.app.newer_engine = engine.newer_candidate(self.app.engine, cands)
 
         self._bg("Scanning", work)
 
@@ -694,7 +697,8 @@ class DepsManager:
         c = self._get(index)
         if not engine.candidate_ok(c):
             raise AppError("That interpreter does not have a usable GDAL.")
-        self.app.set_engine(c)
+        self.app.set_engine(c, "manual")
+        self.app.newer_engine = engine.newer_candidate(c, self.cands)
         self._log("Engine selected: {}  (GDAL {})".format(c["python"], c["info"]["gdal"]))
 
     def _pip(self, cand, args):
@@ -785,7 +789,8 @@ class DepsManager:
         if self.app.engine:
             for c in self.cands:
                 if engine.norm_path(c["python"]) == engine.norm_path(self.app.engine["python"]):
-                    self.app.set_engine(c if engine.candidate_ok(c) else None)
+                    self.app.set_engine(c if engine.candidate_ok(c) else None, self.app.engine_chosen)
+            self.app.newer_engine = engine.newer_candidate(self.app.engine, self.cands)
 
 
 # ── application state ─────────────────────────────────────────────────────────
@@ -794,6 +799,8 @@ class AppState:
         self.settings = load_settings()
         self.engine = None
         self.engine_checked = False
+        self.engine_chosen = "auto"       # "manual" once the user picked one: never replaced then
+        self.newer_engine = None          # a newer GDAL found on this PC, offered in the GDAL dialog
         self.bench = None
         self.estimate_procs = set()       # running size estimates, stopped when a batch starts
         self.estimate_lock = threading.Lock()
@@ -822,17 +829,40 @@ class AppState:
         return job
 
     def _init_engine(self):
+        saved = self.settings.get("engine")
+        # an environment saved by an earlier version may have been picked by hand: keep it
+        chosen = (saved or {}).get("chosen", "manual" if saved else "auto")
         try:
-            best = engine.find_best_engine(self.settings.get("engine"))
+            best = engine.find_best_engine(saved)
             if best:
-                self.set_engine(best)
+                same = saved and engine.norm_path(best["python"]) == engine.norm_path(saved.get("python", ""))
+                self.set_engine(best, chosen if same else "auto")
         finally:
             self.engine_checked = True
+        if saved and self.engine and not engine.running_in_bundle():
+            self._look_for_newer()
 
-    def set_engine(self, cand):
+    def _look_for_newer(self):
+        """A GDAL installed since the last start: used when the choice was automatic and nothing
+        runs, only offered when the user picked the environment."""
+        current = self.engine
+        others = [c for c in engine.discover_candidates()
+                  if engine.norm_path(c["python"]) != engine.norm_path(current["python"])]
+        newer = engine.newer_candidate(current, engine.probe_all(others) + [current])
+        if newer is None or self.engine is not current:
+            return
+        if self.engine_chosen == "auto" and not self._busy():
+            event_log("Newer GDAL found: {} instead of {}".format(newer["info"]["gdal"], current["info"]["gdal"]))
+            self.set_engine(newer, "auto")
+        else:
+            self.newer_engine = newer
+
+    def set_engine(self, cand, chosen="auto"):
         self.engine = cand
+        self.engine_chosen = chosen
         if cand:
             self.settings["engine"] = {k: cand[k] for k in ("python", "kind", "bat", "root") if k in cand}
+            self.settings["engine"]["chosen"] = chosen
         else:
             self.settings.pop("engine", None)
         save_settings(self.settings)
@@ -852,7 +882,8 @@ class AppState:
                     cog_lerc_zstd=bool(info.get("cog_lerc_zstd", info.get("cog") and info.get("lerc") and info.get("zstd"))),
                     jpeg=bool(info.get("jpeg", True)),
                     validator=bool(info.get("validator")), numpy=bool(info.get("numpy")),
-                    psutil=info.get("psutil"))
+                    psutil=info.get("psutil"), chosen=self.engine_chosen,
+                    newer=((self.newer_engine or {}).get("info") or {}).get("gdal"))
 
     def _busy(self):
         return (self.job and self.job.active) or (self.bench and self.bench.active)
@@ -919,18 +950,15 @@ class AppState:
                             comp, " and libzstd" if comp == "LERC_ZSTD" else ""
                         )
                     )
-                import math
-                raw_mze = cfg.get("max_z_error", 0.0)
-                if raw_mze is None or (isinstance(raw_mze, str) and not raw_mze.strip()):
-                    mze = 0.0
-                else:
-                    try:
-                        mze = float(raw_mze)
-                    except (TypeError, ValueError):
-                        raise AppError("LERC max error must be 0 or greater.")
-                    if not (math.isfinite(mze) and mze >= 0):
-                        raise AppError("LERC max error must be 0 or greater.")
+                try:
+                    mze, unit = common.parse_max_error(cfg.get("max_z_error"))
+                except ValueError:
+                    raise AppError("LERC max error must be 0 or greater.")
+                asked = str(cfg.get("max_z_error_unit") or common.FILE_UNITS)
+                if asked != common.FILE_UNITS and common.metres_per_unit(asked) is None:
+                    raise AppError("Unknown unit for the LERC max error: {}".format(asked))
                 cfg["max_z_error"] = mze
+                cfg["max_z_error_unit"] = unit if unit != common.FILE_UNITS else asked
         if mode == "cog":
             if not info.get("cog"):
                 raise AppError("The selected GDAL has no COG driver (GDAL 3.1+ needed). Use Compress (GeoTIFF) or another GDAL build.")

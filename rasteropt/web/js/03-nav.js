@@ -46,7 +46,10 @@ function switchMode(newMode) {
   const curSfx = (S.form.output_suffix || '').trim();
   const prevDefault = S.form.mode === 'cog' ? '_COG' : '_compressed';
   const nextDefault = newMode === 'cog' ? '_COG' : '_compressed';
+  // a preset clicked in the other workspace is followed here too, with this workspace's values
+  const keep = !S.edit && S.lastPreset && activePreset() === S.lastPreset ? S.lastPreset : null;
   S.form.mode = newMode;
+  if (keep) Object.assign(S.form, presetPatch(keep, newMode));
   if (curSfx === prevDefault || curSfx === '') S.form.output_suffix = nextDefault;
   if (S.form.compression === 'WEBP' && S.engine && !(newMode === 'cog' ? S.engine.cog_webp : S.engine.webp)) {
     S.form.compression = 'JPEG';

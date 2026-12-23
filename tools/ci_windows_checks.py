@@ -32,7 +32,7 @@ def say(ok, what):
 
 def deps_for(python):
     """The GDAL dialog's DepsManager holding one interpreter, with a stand-in for the app."""
-    state = types.SimpleNamespace(engine=None, set_engine=lambda c: None)
+    state = types.SimpleNamespace(engine=None, set_engine=lambda c, chosen="auto": None)
     dm = app.DepsManager(state)
     dm.cands = [engine.probe_candidate(dict(python=python, kind="python"))]
     return dm

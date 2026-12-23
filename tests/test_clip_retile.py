@@ -44,6 +44,7 @@ ds.SetGeoTransform([500000, 0.05, 0, 2600000, 0, -0.05])
 srs = osr.SpatialReference(); srs.ImportFromEPSG(32640)
 ds.SetProjection(srs.ExportToWkt())
 ds.GetRasterBand(1).SetNoDataValue(-99999)
+ds.GetRasterBand(1).SetUnitType('ft')
 buf = array.array('f', [10 + 3 * math.sin(x / 37.0) * math.cos(y / 53.0) for y in range(N) for x in range(N)])
 ds.GetRasterBand(1).WriteRaster(0, 0, N, N, buf.tobytes(), buf_type=gdal.GDT_Float32)
 ds = None
@@ -106,6 +107,17 @@ print('CREATED_OK')
                              env=dict(self.eng.get("env") or os.environ), timeout=120)
         self.assertIn("SAME|True|True", res.stdout, res.stderr)
         self.assertFalse([f for f in os.listdir(out_dir) if f.startswith("~cog_clip_")])
+
+    def test_the_height_unit_survives_the_clip(self):
+        """GDAL drops the unit when it crops; without it, 1 cm of LERC error would be taken as metres."""
+        for name, mb, fast in (("_u1", 1e9, "0"), ("_u2", 0, "0"), ("_u3", 1e9, "1")):
+            with self.subTest(retile=mb == 0, fast=fast):
+                out, log, _dir = self._run(name, mb, fast)
+                self.assertNotIn("was lost", log)
+                code = "from osgeo import gdal\nd = gdal.Open({!r})\nprint(d.GetRasterBand(1).GetUnitType())".format(out)
+                res = subprocess.run([self.eng["python"], "-c", code], capture_output=True, text=True,
+                                     env=dict(self.eng.get("env") or os.environ), timeout=120)
+                self.assertEqual(res.stdout.strip(), "ft")
 
     def test_fast_clip_matches_the_warp(self):
         warped, _log_w, _ = self._run("_warp", 1e9)

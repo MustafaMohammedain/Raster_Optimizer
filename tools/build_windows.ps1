@@ -34,12 +34,13 @@ function Run([string]$what, [scriptblock]$block) {
 # PYTHONHOME / PYTHONPATH / GDAL_DATA / PROJ data that could hide a missing file
 function Invoke-Smoke([string]$what, [string]$pythonExe, [string]$version) {
     $saved = @{}
-    foreach ($k in "PATH", "PYTHONHOME", "PYTHONPATH", "GDAL_DATA", "PROJ_LIB", "PROJ_DATA") { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $null) }
+    # Remove-Item, not SetEnvironmentVariable($k, $null): from PowerShell 7.5 on, that leaves an empty variable
+    foreach ($k in "PATH", "PYTHONHOME", "PYTHONPATH", "GDAL_DATA", "PROJ_LIB", "PROJ_DATA") { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
     $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
     try {
         Run $what { & $pythonExe (Join-Path $repo "tools\windows_bundle\smoke_test.py") $version }
     } finally {
-        foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+        foreach ($k in $saved.Keys) { if ($null -ne $saved[$k]) { Set-Item "Env:$k" $saved[$k] } else { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
     }
 }
 

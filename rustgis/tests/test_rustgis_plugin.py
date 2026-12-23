@@ -1016,3 +1016,133 @@ def test_sparse_tiles_option_is_accepted(tmp_path):
     res = rio_engine.optimize_one_cog(str(src), str(tmp_path / "dem_sparse_COG.tif"), codec="DEFLATE",
                                       blocksize=256, sparse_tiles=True)
     assert res["status"] == "OK", res
+
+
+def test_lossy_lerc_never_moves_nodata(tmp_path):
+    """NoData above the data comes back as 9998.99 from lossy LERC: such a raster is written lossless."""
+    size = 256
+    y, x = np.mgrid[0:size, 0:size]
+    dem = (57 + x * 0.01 + np.random.default_rng(3).normal(0, 0.01, (size, size))).astype(np.float32)
+    hole = np.hypot(x - size / 2, y - size / 2) > size * 0.4
+    for nodata, codec in ((-9999.0, "LERC_DEFLATE"), (9999.0, "ZSTD"), (32767.0, "ZSTD")):
+        values = np.where(hole, np.float32(nodata), dem)
+        src = tmp_path / f"dem_{int(nodata)}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=size, height=size, count=1, dtype="float32", nodata=nodata,
+                           crs=CRS.from_epsg(32640), transform=Affine(0.05, 0, 600000, 0, -0.05, 2600000)) as dst:
+            dst.write(values, 1)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            res = write(str(src), str(tmp_path / f"out_{write.__name__}_{int(nodata)}.tif"), codec="LERC_DEFLATE", max_z_error=0.01)
+            with rasterio.open(res["output"]) as ds:
+                got = ds.read(1)
+            assert np.array_equal(got == nodata, hole), (write.__name__, nodata)
+            assert res["codec"] == codec
+            assert any("NoData" in n for n in res["notes"]) == (codec == "ZSTD")
+    assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
+
+
+def test_lerc_refuses_what_it_cannot_store_and_empty_files_are_noticed(tmp_path, monkeypatch):
+    """GDAL writes zeros for these types with LERC, prints an error and still returns a file."""
+    values = 100 + np.random.default_rng(2).normal(0, 5, (300, 300))
+    for name, data, opts in (("int64", values.astype("int64"), {}), ("complex", values.astype("complex64"), {}),
+                             ("bits1", (values > 100).astype("uint8"), {"nbits": 1})):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=300, height=300, count=1, dtype=data.dtype,
+                           crs=CRS.from_epsg(32640), transform=Affine(1, 0, 600000, 0, -1, 2600000), **opts) as dst:
+            dst.write(data, 1)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            for refusal, message in ((rio_engine.lerc_refusal, "LERC cannot store"), (lambda *a: None, "differs from the source|Error|error")):
+                with monkeypatch.context() as patch:
+                    patch.setattr(rio_engine, "lerc_refusal", refusal)
+                    with pytest.raises(Exception, match=message):
+                        write(str(src), str(tmp_path / "out.tif"), codec="LERC", max_z_error=0, keep_lossless_lerc=True)
+                assert not (tmp_path / "out.tif").exists()
+    assert not [p for p in tmp_path.iterdir() if "tmp" in p.name]
+
+
+def test_exact_nodata_edges(tmp_path):
+    size = 512
+    y, x = np.mgrid[0:size, 0:size]
+    hole = np.hypot(x - size / 2, y - size / 2) > size * 0.4
+    rng = np.random.default_rng(4)
+    rgb = np.where(hole, 0, (120 + 40 * np.sin(x / 9) + rng.normal(0, 12, (3, size, size))).clip(1, 254)).astype("uint8")
+    rgb[2, 250:260, 200:300] = 0                                # blue is 0 in valid pixels: they must stay visible
+    src = tmp_path / "rgb.tif"
+    with rasterio.open(src, "w", driver="GTiff", width=size, height=size, count=3, dtype="uint8", nodata=0,
+                       crs=CRS.from_epsg(32640), transform=Affine(1, 0, 600000, 0, -1, 2600000)) as dst:
+        dst.write(rgb)
+    for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+        for codec in ("AUTO", "JPEG", "WEBP"):
+            for exact in (False, True):
+                res = write(str(src), str(tmp_path / "out.tif"), codec=codec, nodata_mask=exact)
+                with rasterio.open(res["output"]) as ds:
+                    masked = ds.dataset_mask() == 0 if exact else (ds.read() == 0).all(axis=0)
+                    assert ds.nodata is None if exact else ds.nodata == 0
+                assert res["input"] == str(src)
+                assert (masked != hole).sum() == 0 if exact else (masked != hole).sum() > 0, (write.__name__, codec)
+    res = rio_engine.optimize_one_cog(str(src), str(tmp_path / "out.tif"), codec="ZSTD", nodata_mask=True)
+    with rasterio.open(res["output"]) as ds:
+        assert ds.nodata == 0 and np.array_equal(ds.read(), rgb)              # lossless: nothing to convert
+
+
+def test_clip_reaches_the_tools(tmp_path, monkeypatch):
+    pytest.importorskip("pyogrio")
+    src = _make_dem(tmp_path / "dem.tif", size=256)
+    with rasterio.open(src) as ds:
+        t, crs = ds.transform, ds.crs
+    corners = [t * p for p in ((40, 50), (40, 200), (210, 200), (210, 50), (40, 50))]
+    site = tmp_path / "site.geojson"
+    site.write_text(json.dumps({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": crs.to_string()}},
+                                "features": [{"type": "Feature", "properties": {"n": 1},
+                                              "geometry": {"type": "Polygon", "coordinates": [corners]}}]}), encoding="utf-8")
+    from vector_clip import clip_raster
+    out = tmp_path / "clipped.tif"
+    notes = clip_raster(str(src), str(out), clip_path=str(site))
+    with rasterio.open(out) as ds, rasterio.open(src) as full:
+        assert ds.shape == (150, 170) and "Clipped to 1 polygon" in notes[0]
+        assert np.array_equal(ds.read(1), full.read(1)[50:200, 40:210])
+    monkeypatch.setattr(plugin_main, "_STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(sdk.host, "transport", _MockTransport())
+    plugin_main.handle(sdk.Request({"kind": "tool", "id": "optimize-cog", "params": {
+        "input": str(src), "codec": "ZSTD", "clip_path": str(site), "clip_crop": False, "clip_nodata": "-500",
+        "out_dir": str(tmp_path / "tool")}}))
+    with rasterio.open(tmp_path / "tool" / "dem_COG.tif") as ds:
+        assert ds.shape == (256, 256) and ds.nodata == -500 and ds.read(1)[0, 0] == -500
+
+
+def test_max_error_follows_the_height_unit(tmp_path):
+    rng = np.random.default_rng(3)
+    y, x = np.mgrid[0:256, 0:256]
+    metres = 57 + x * 0.01 + rng.normal(0, 0.02, (256, 256))
+    for name, unit, size in (("us", "US survey foot", 1200 / 3937), ("m", "metre", 1.0), ("none", None, 1.0)):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=256, height=256, count=1, dtype="float32",
+                           crs=CRS.from_epsg(32640), transform=Affine(0.05, 0, 600000, 0, -0.05, 2600000)) as dst:
+            dst.write((metres / size).astype(np.float32), 1)
+            if unit:
+                dst.units = (unit,)
+        for write in (rio_engine.optimize_one_cog, rio_engine.compress_one_geotiff):
+            res = write(str(src), str(tmp_path / f"{name}_{write.__name__}.tif"), codec="LERC_DEFLATE",
+                        max_z_error=1, max_z_error_unit="cm")
+            with rasterio.open(src) as a, rasterio.open(res["output"]) as b:
+                err = float(np.abs(a.read(1).astype(float) - b.read(1)).max()) * size
+            assert 0.008 < err <= 0.01 + 1e-5, (name, err)
+            assert any("metres assumed" in n for n in res["notes"]) == (unit is None)
+    with pytest.raises(rio_engine.OptimizerError):
+        rio_engine.optimize_one_cog(str(src), str(tmp_path / "bad.tif"), codec="LERC_DEFLATE", max_z_error=1,
+                                    max_z_error_unit="degC")
+
+
+def test_class_map_without_a_palette_keeps_its_codes(tmp_path):
+    rng = np.random.default_rng(5)
+    classes = (np.kron(rng.integers(1, 9, (64, 64)), np.ones((16, 16), int)) * 10).astype(np.uint8)
+    image = rng.normal(120, 30, (1024, 1024)).clip(0, 255).astype(np.uint8)
+    for name, data, nearest in (("classes", classes, True), ("image", image, False)):
+        src = tmp_path / f"{name}.tif"
+        with rasterio.open(src, "w", driver="GTiff", width=1024, height=1024, count=1, dtype="uint8",
+                           crs=CRS.from_epsg(32640), transform=Affine(10, 0, 600000, 0, -10, 2600000)) as dst:
+            dst.write(data, 1)
+        res = rio_engine.optimize_one_cog(str(src), str(tmp_path / f"{name}_COG.tif"), blocksize=256)
+        assert res["resampling"] == ("NEAREST" if nearest else "AVERAGE")
+        if nearest:
+            with rasterio.open(res["output"], overview_level=0) as ds:
+                assert set(np.unique(ds.read(1))) <= set(np.unique(classes))

@@ -16,12 +16,12 @@ import sys
 import threading
 import time
 
-from . import verify
+from . import prepare, verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
-                     lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file, real_path_key, route_codec,
-                     same_existing_file, AUTO_LOSSY_MAX_Z_ERROR)
+                     lerc_refusal, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file, real_path_key, route_codec,
+                     max_error_setting, max_error_text, same_existing_file, FILE_UNITS)
 
 gdal = None  # injected by rasteropt.worker inside the GDAL engine subprocess
 
@@ -60,13 +60,15 @@ def resolve_predictor(predictor_mode, dtype_name, has_color_table=False, nbits=N
 
     ``auto`` selects:
       - '3' (floating-point horizontal differencing) for Float32 / Float64
-      - '1' (none) for palette / 1-bit / complex rasters
+      - '1' (none) for palette / 1-bit / complex rasters, and packed values such as 12-bit
       - '2' (integer horizontal differencing) for Byte / Int / UInt continuous rasters
     """
     mode = str(predictor_mode or "auto").lower()
     is_float = dtype_name in DTYPE_FLOAT_NAMES
     is_int = dtype_name in DTYPE_INT_NAMES
 
+    if nbits not in (None, 1, 8, 16, 32, 64) and mode != "1":           # libtiff has no predictor for these
+        return "1", "{}-bit values are packed: no predictor".format(nbits)
     if mode == "auto":
         if is_float:
             return "3", "auto (Float -> floating-point predictor 3)"
@@ -83,6 +85,25 @@ def resolve_predictor(predictor_mode, dtype_name, has_color_table=False, nbits=N
     if mode in ("1", "2", "3"):
         return mode, None
     return "2", None
+
+
+STRIP_ROWS = 64
+STRIP_MAX_BYTES = 4 * 1024 * 1024
+
+
+def strip_rows(width, band_count, dtype_name):
+    """Rows per strip for an untiled GeoTIFF, or None to keep GDAL's default.
+
+    GDAL's default strip holds about 8 KB, often a single row: too little for LERC, which works on
+    8 x 8 pixel blocks, and for DEFLATE / ZSTD, which start over in every strip. Measured (default ->
+    64 rows): a 3612 px wide Float32 DEM with LERC_DEFLATE within 1 cm 24.1 -> 18.8 MB, a palette map
+    with DEFLATE 0.14 -> 0.08 MB, NAIP with ZSTD 7.7 -> 7.5 MB. Strips stay under 4 MB of raw
+    pixels, so a very wide raster gets fewer rows."""
+    if not width:
+        return None
+    row = int(width) * max(1, int(band_count)) * DTYPE_BYTES.get(dtype_name, 4)
+    rows = min(STRIP_ROWS, STRIP_MAX_BYTES // max(1, row)) // 8 * 8
+    return rows if rows >= 8 else None
 
 
 def build_creation_options(
@@ -102,6 +123,7 @@ def build_creation_options(
     has_alpha=False,
     nbits=None,
     max_z_error=0.0,
+    width=None,
 ):
     """Build GDAL GTiff creationOptions + translate kwargs + diagnostic notes.
 
@@ -207,6 +229,9 @@ def build_creation_options(
         opts.append("BLOCKYSIZE={}".format(bs))
     else:
         opts.append("TILED=NO")
+        rows = strip_rows(width, band_count, dtype_name) if comp != "JPEG" else None
+        if rows:
+            opts.append("BLOCKYSIZE={}".format(rows))
 
     bt = str(bigtiff or "IF_SAFER").upper()
     if bt not in BIGTIFF_MODES:
@@ -346,12 +371,7 @@ class RasterCompressor:
         zlevel = max(1, min(9, int(cfg.get("zlevel", 6))))
         zstd_level = max(1, min(22, int(cfg.get("zstd_level", 9))))
         jpeg_quality = max(1, min(100, int(cfg.get("jpeg_quality", 85))))
-        try:
-            max_z_error = max(0.0, float(cfg.get("max_z_error", 0) or 0))
-        except (TypeError, ValueError):
-            max_z_error = 0.0
-        if cfg.get("auto_route") and str(cfg.get("quality_mode") or "").lower() == "lossy" and max_z_error <= 0:
-            max_z_error = AUTO_LOSSY_MAX_Z_ERROR        # float rasters are routed to LERC within 1 cm
+        max_error = max_error_setting(cfg)          # (number, unit); each raster converts it for itself
         predictor = str(cfg.get("predictor") or "auto").lower()
         tiled = bool(cfg.get("tiled", True))
         blocksize = int(cfg.get("blocksize", 512))
@@ -461,12 +481,18 @@ class RasterCompressor:
             if compression == "ZSTD"
             else "QUALITY={}".format(jpeg_quality)
             if compression in LOSSY_COMPRESSIONS
-            else "MAX_Z_ERROR={:g}{}".format(max_z_error, "" if max_z_error > 0 else " (lossless)")
+            else "max error {}".format(max_error_text(*max_error) if max_error[0] > 0 else "0, lossless")
             if compression in LERC_COMPRESSIONS
             else "lossless"
         )
-        feedback.push_info("  Compression  : {}  ({})".format(compression, lvl_desc))
-        if compression not in LOSSY_COMPRESSIONS and compression not in LERC_COMPRESSIONS:
+        if auto_route:
+            qm = str(cfg.get("quality_mode") or "").lower()
+            feedback.push_info("  Compression  : Auto-route (a codec for each raster{})".format(
+                {"lossless": ", all lossless",
+                 "lossy": "; floats: LERC within " + max_error_text(*max_error)}.get(qm, "")))
+        else:
+            feedback.push_info("  Compression  : {}  ({})".format(compression, lvl_desc))
+        if not auto_route and compression not in LOSSY_COMPRESSIONS and compression not in LERC_COMPRESSIONS:
             feedback.push_info("  Predictor    : {}".format(predictor.upper()))
         feedback.push_info(
             "  Layout       : {}".format("TILED ({}x{})".format(blocksize, blocksize) if tiled else "STRIPPED")
@@ -545,6 +571,7 @@ class RasterCompressor:
         large = [i for i in todo if i not in small]
         log_lock = threading.Lock()
         params = dict(
+            cfg=cfg,                    # the band tools (prepare.py) read their settings from here
             compression=compression,
             auto_route=auto_route,
             lossless_only=str(cfg.get("quality_mode") or "").lower() == "lossless",
@@ -554,8 +581,10 @@ class RasterCompressor:
             zlevel=zlevel,
             zstd_level=zstd_level,
             jpeg_quality=jpeg_quality,
-            max_z_error=max_z_error,
+            max_error=max_error,
             fourth_band=str(cfg.get("fourth_band") or "auto").lower(),
+            # 8-bit scaling reserves 0 for NoData; JPEG would turn the darkest pixels (1) into it
+            nodata_mask=bool(cfg.get("nodata_mask") or cfg.get("to_8bit")),
             predictor=predictor,
             tiled=tiled,
             blocksize=blocksize,
@@ -585,7 +614,14 @@ class RasterCompressor:
             try:
                 if idx in same_errors:
                     raise CompressError(same_errors[idx])
-                meta = self._compress_one(src_path, out_path, fb, params)
+                try:
+                    meta = self._compress_one(src_path, out_path, fb, params)
+                except verify.NoDataChanged as exc:
+                    # never deliver NoData that became elevations: write this file lossless
+                    fb.push_info("  WARNING: {}. The max error moves this NoData value, because it lies above "
+                                 "or inside the data range. Writing this raster lossless instead (a NoData value below the data, "
+                                 "such as -9999, keeps LERC).".format(exc))
+                    meta = self._compress_one(src_path, out_path, fb, dict(params, no_lossy_lerc=True))
                 if meta.get("kept_original"):
                     status = "SKIPPED_LARGER"
             except Exception as exc:
@@ -630,6 +666,7 @@ class RasterCompressor:
                 bands=meta.get("bands"),
                 src_compression=meta.get("src_compression"),
                 compression=meta.get("compression"),
+                max_z_error=meta.get("max_z_error"),
                 notes=meta.get("notes") or [],
                 verified=bool(meta.get("verified")) and status == "OK",
                 attempted_bytes=meta.get("attempted_bytes"),
@@ -716,6 +753,12 @@ class RasterCompressor:
         src_ds = gdal.Open(src_path, gdal.GA_ReadOnly)
         if src_ds is None:
             raise CompressError("Could not open raster: {}".format(src_path))
+        try:
+            src_ds, prepared = prepare.apply(src_ds, p["cfg"])
+        except prepare.PrepareError as exc:
+            raise CompressError(str(exc))
+        for note in prepared:
+            fb.push_info("  Note : " + note)
         src_ds, fourth_note, _retagged = verify.apply_fourth_band(src_ds, p.get("fourth_band"))
         if fourth_note:
             fb.push_info("  " + fourth_note)
@@ -796,7 +839,18 @@ class RasterCompressor:
                     )
                 )
 
-            swap = lossless_lerc_swap(eff_comp, p.get("max_z_error", 0.0), dtype_name, zstd_ok=p.get("zstd_ok"),
+            if p.get("no_lossy_lerc") and eff_comp in LERC_COMPRESSIONS:
+                eff_comp, eff_pred = ("ZSTD" if p.get("zstd_ok") else "DEFLATE"), "auto"
+
+            limit = 0.0
+            if eff_comp in LERC_COMPRESSIONS:
+                limit, unit_note = verify.lerc_limit(src_ds, *p.get("max_error", (0.0, FILE_UNITS)),
+                                                     auto=bool(p.get("auto_route")))
+                if unit_note:
+                    fb.push_info("  " + unit_note)
+            p = dict(p, max_z_error=limit)          # in this raster's own numbers; the overviews use it too
+
+            swap = lossless_lerc_swap(eff_comp, limit, dtype_name, zstd_ok=p.get("zstd_ok"),
                                       keep_lerc=p.get("keep_lossless_lerc", False))
             if swap:
                 fb.push_info("  NOTE {} with max error 0 barely compresses {} data (often larger than the source). "
@@ -805,12 +859,16 @@ class RasterCompressor:
                              "to keep LERC.".format(eff_comp, dtype_name, swap))
                 eff_comp, eff_pred = swap, "auto"
 
+            refusal = lerc_refusal(eff_comp, dtype_name, nbits)
+            if refusal:
+                raise CompressError(refusal)
+
             creation_opts, extra, notes = build_creation_options(
                 compression=eff_comp,
                 zlevel=p["zlevel"],
                 zstd_level=p["zstd_level"],
                 jpeg_quality=p["jpeg_quality"],
-                max_z_error=p.get("max_z_error", 0.0),
+                max_z_error=limit,
                 predictor=eff_pred,
                 tiled=p["tiled"],
                 blocksize=p["blocksize"],
@@ -822,16 +880,24 @@ class RasterCompressor:
                 has_color_table=has_ct,
                 has_alpha=alpha_last,
                 nbits=nbits,
+                width=width,
             )
             fb.push_info("  Opts : {}".format(" ".join(creation_opts)))
             for note in notes:
                 fb.push_info("  Note : {}".format(note))
-            if alpha_suspect and extra.get("maskBand"):
-                fb.push_info(verify.alpha_warning(nb, alpha_detail))
+            if alpha_suspect and (extra.get("maskBand") or eff_comp in LERC_COMPRESSIONS):
+                fb.push_info(verify.alpha_warning(nb, alpha_detail, eff_comp))
+            nodata_masked = False
+            if p.get("nodata_mask") and eff_comp in LOSSY_COMPRESSIONS and not alpha_last:
+                src_ds, mask_note = verify.nodata_as_mask(src_ds)
+                if mask_note:
+                    nodata_masked = extra["internal_mask"] = True
+                    fb.push_info("  Note : {}".format(mask_note))
             if eff_comp in LOSSY_COMPRESSIONS and not extra.get("maskBand") and any(
                     src_ds.GetRasterBand(i).GetNoDataValue() is not None for i in range(1, nb + 1)):
                 fb.push_info("  Note : NoData + {}: lossy compression changes pixel values next to "
-                             "NoData areas, so a thin edge may no longer match the NoData value".format(eff_comp))
+                             "NoData areas, so a thin edge may no longer match the NoData value "
+                             "(\"Exact NoData edges\" stores them as a mask)".format(eff_comp))
 
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
@@ -884,11 +950,22 @@ class RasterCompressor:
 
             # The written file must still hold the same bands, georeferencing and NoData
             fb.set_stage("Verifying output")
-            errors, warnings = verify.compare(expected, tmp_path, alpha_to_mask=bool(extra.get("maskBand")))
+            errors, warnings = verify.compare(expected, tmp_path, alpha_to_mask=bool(extra.get("maskBand")),
+                                              mask_expected=nodata_masked)
             for wmsg in warnings:
                 fb.push_info("  Check: {}".format(wmsg))
             if errors:
                 raise CompressError("Output check failed - " + "; ".join(errors))
+            wrong = verify.sample_differs(src_ds, tmp_path, eff_comp, limit, fb.is_canceled)
+            if wrong:
+                raise CompressError("Output check failed - {}. The output was not saved.".format(wrong))
+            if verify.needs_nodata_check(src_ds, eff_comp, limit):
+                fb.set_stage("Checking NoData pixels")
+                moved = verify.nodata_changed(src_ds, tmp_path, fb.is_canceled)
+                if fb.is_canceled():
+                    raise CompressError("Cancelled")
+                if moved:
+                    raise verify.NoDataChanged(moved)
 
             # Optional size guard
             src_bytes = file_size_bytes(src_path)
@@ -917,6 +994,7 @@ class RasterCompressor:
                 bands=nb,
                 src_compression=src_comp,
                 compression=eff_comp,
+                max_z_error=limit if eff_comp in LERC_COMPRESSIONS else None,
                 notes=notes,
                 kept_original=False,
                 verified=True,
@@ -947,7 +1025,12 @@ class RasterCompressor:
                 factors = [2]
             resamp = p["ovr_resampling"]
             if resamp == "AUTO":
-                resamp = auto_overview_resampling(dtype_name, ds.RasterCount, has_color_table=has_ct, nbits=nbits)
+                classes = nbits != 1 and verify.class_like(ds)
+                resamp = auto_overview_resampling(dtype_name, ds.RasterCount, has_color_table=has_ct, nbits=nbits,
+                                                  class_like=classes)
+                if classes:
+                    fb.push_info("  Note : few values in patches, a class map without a palette: "
+                                 "nearest-neighbour overviews")
             fb.set_stage("Building {} overview levels ({})".format(len(factors), resamp))
 
             comp = p["compression"]

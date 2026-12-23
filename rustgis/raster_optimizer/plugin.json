@@ -1,7 +1,7 @@
 {
   "id": "raster-optimizer",
   "name": "Raster Optimizer",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Create Cloud Optimized GeoTIFFs (COGs), compress GeoTIFFs with Auto-route, LERC/LERC_ZSTD, and exact codec/predictor controls, inspect COG structure, and benchmark codecs.",
   "author": "Mustafa Mohammedain",
   "homepage": "https://github.com/MustafaMohammedain/raster_optimizer",
@@ -41,9 +41,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -64,6 +72,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },
@@ -103,6 +118,54 @@
         {
           "name": "mask_black",
           "label": "Make pure-black (0,0,0) borders transparent (8-bit RGB)",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "clip_path",
+          "label": "Clip to the polygons in this vector file (optional)",
+          "help": "GeoPackage, Shapefile, GeoJSON, KML and more. The polygons may have another coordinate system. Empty: no clip.",
+          "kind": "file",
+          "mode": "path",
+          "required": false,
+          "extensions": ["gpkg", "shp", "geojson", "json", "kml", "kmz", "gml", "fgb"]
+        },
+        {
+          "name": "clip_layer",
+          "label": "Clip: layer name (empty = the first)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_where",
+          "label": "Clip: only features matching this SQL filter",
+          "help": "For example: phase = 2",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_mode",
+          "label": "Clip: outside the polygons",
+          "help": "auto: transparent for 8-bit RGB(A), NoData for everything else.",
+          "kind": "choice",
+          "choices": ["auto", "alpha", "nodata"],
+          "default": "auto"
+        },
+        {
+          "name": "clip_nodata",
+          "label": "Clip: NoData value (empty = the raster's own, or chosen)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_crop",
+          "label": "Clip: crop the output to the polygons",
+          "kind": "bool",
+          "default": true
+        },
+        {
+          "name": "clip_all_touched",
+          "label": "Clip: keep every pixel the polygons touch",
           "kind": "bool",
           "default": false
         },
@@ -175,9 +238,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -198,6 +269,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },
@@ -237,6 +315,54 @@
         {
           "name": "mask_black",
           "label": "Make pure-black (0,0,0) borders transparent (8-bit RGB)",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "clip_path",
+          "label": "Clip to the polygons in this vector file (optional)",
+          "help": "GeoPackage, Shapefile, GeoJSON, KML and more. The polygons may have another coordinate system. Empty: no clip.",
+          "kind": "file",
+          "mode": "path",
+          "required": false,
+          "extensions": ["gpkg", "shp", "geojson", "json", "kml", "kmz", "gml", "fgb"]
+        },
+        {
+          "name": "clip_layer",
+          "label": "Clip: layer name (empty = the first)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_where",
+          "label": "Clip: only features matching this SQL filter",
+          "help": "For example: phase = 2",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_mode",
+          "label": "Clip: outside the polygons",
+          "help": "auto: transparent for 8-bit RGB(A), NoData for everything else.",
+          "kind": "choice",
+          "choices": ["auto", "alpha", "nodata"],
+          "default": "auto"
+        },
+        {
+          "name": "clip_nodata",
+          "label": "Clip: NoData value (empty = the raster's own, or chosen)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_crop",
+          "label": "Clip: crop the output to the polygons",
+          "kind": "bool",
+          "default": true
+        },
+        {
+          "name": "clip_all_touched",
+          "label": "Clip: keep every pixel the polygons touch",
           "kind": "bool",
           "default": false
         },
@@ -299,9 +425,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -322,6 +456,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },
@@ -437,9 +578,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -460,6 +609,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },
@@ -576,7 +732,7 @@
       "label": "Optimize\nActive (COG)",
       "help": "Convert an open RustGIS raster layer to a verified Cloud Optimized GeoTIFF (to a temporary file by default) and add it to the map.",
       "icon": "buffer",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"pixel_size\"?: \"number\", \"pixel_resampling\"?: \"string\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"max_z_error_unit\"?: \"string\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"nodata_mask\"?: \"bool\", \"effort\"?: \"string\", \"quality\"?: \"number\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"resampling\"?: \"string\", \"mask_black\"?: \"bool\", \"clip_path\"?: \"string\", \"clip_layer\"?: \"string\", \"clip_where\"?: \"string\", \"clip_mode\"?: \"string\", \"clip_nodata\"?: \"string\", \"clip_crop\"?: \"bool\", \"clip_all_touched\"?: \"bool\", \"pixel_size\"?: \"number\", \"pixel_resampling\"?: \"string\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -594,9 +750,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -617,6 +781,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },
@@ -656,6 +827,52 @@
         {
           "name": "mask_black",
           "label": "Make pure-black (0,0,0) borders transparent (8-bit RGB)",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "clip_path",
+          "label": "Clip to the polygons in this vector file (optional)",
+          "help": "GeoPackage, Shapefile, GeoJSON, KML and more. The polygons may have another coordinate system. Empty: no clip.",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_layer",
+          "label": "Clip: layer name (empty = the first)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_where",
+          "label": "Clip: only features matching this SQL filter",
+          "help": "For example: phase = 2",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_mode",
+          "label": "Clip: outside the polygons",
+          "help": "auto: transparent for 8-bit RGB(A), NoData for everything else.",
+          "kind": "choice",
+          "choices": ["auto", "alpha", "nodata"],
+          "default": "auto"
+        },
+        {
+          "name": "clip_nodata",
+          "label": "Clip: NoData value (empty = the raster's own, or chosen)",
+          "kind": "text",
+          "default": ""
+        },
+        {
+          "name": "clip_crop",
+          "label": "Clip: crop the output to the polygons",
+          "kind": "bool",
+          "default": true
+        },
+        {
+          "name": "clip_all_touched",
+          "label": "Clip: keep every pixel the polygons touch",
           "kind": "bool",
           "default": false
         },
@@ -706,7 +923,7 @@
       "label": "Compress\nActive",
       "help": "Compress an open RustGIS raster layer to a smaller GeoTIFF with exact codec/predictor settings and optional size guard.",
       "icon": "bookmark",
-      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
+      "params": "{\"layer\"?: \"string\", \"codec\"?: \"string\", \"max_z_error\"?: \"number\", \"max_z_error_unit\"?: \"string\", \"fourth_band\"?: \"string\", \"sparse_tiles\"?: \"bool\", \"nodata_mask\"?: \"bool\", \"zlevel\"?: \"number\", \"zstd_level\"?: \"number\", \"quality\"?: \"number\", \"predictor\"?: \"string\", \"tiled\"?: \"bool\", \"blocksize\"?: \"string\", \"overviews\"?: \"bool\", \"keep_smaller\"?: \"bool\", \"save_to_temp\"?: \"bool\", \"out_dir\"?: \"string\", \"suffix\"?: \"string\", \"add_to_map\"?: \"bool\"}",
       "form": [
         {
           "name": "layer",
@@ -724,9 +941,17 @@
         {
           "name": "max_z_error",
           "label": "LERC max error per pixel (0 = lossless)",
-          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (e.g. 0 = lossless, 0.01 = 1 cm for metric DEMs).",
+          "help": "Used by LERC, LERC_DEFLATE, and LERC_ZSTD (0 = lossless), in the unit chosen below.",
           "kind": "number",
           "default": 0
+        },
+        {
+          "name": "max_z_error_unit",
+          "label": "Unit of the LERC max error",
+          "help": "file: the raster's own numbers (e.g. 0.01 = 1 cm for a DEM in metres). cm, m, ft: converted to the height unit stored in each raster; metres are assumed when it names none.",
+          "kind": "choice",
+          "choices": ["file", "cm", "m", "ft"],
+          "default": "file"
         },
         {
           "name": "keep_lossless_lerc",
@@ -747,6 +972,13 @@
           "name": "sparse_tiles",
           "label": "Sparse tiles (store empty tiles as nothing)",
           "help": "Fully empty or NoData tiles take no space. Some readers cannot open sparse files; leave off for maximum compatibility.",
+          "kind": "bool",
+          "default": false
+        },
+        {
+          "name": "nodata_mask",
+          "label": "Exact NoData edges (JPEG, WebP)",
+          "help": "Stores NoData as an on/off mask beside the image instead of a pixel value. Without it, lossy compression leaves a thin fringe of wrong pixels along NoData areas.",
           "kind": "bool",
           "default": false
         },

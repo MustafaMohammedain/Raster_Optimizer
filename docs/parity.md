@@ -16,27 +16,33 @@ The first three share one engine. RustGIS reproduces its rules, and `tests/test_
 | Auto-route | ✓ | ✓ `--auto-route` | ✓ | ✓ |
 | DEFLATE, ZSTD, LZW, JPEG, WebP | ✓ | ✓ | ✓ (¹) | ✓ |
 | LERC, LERC_DEFLATE, LERC_ZSTD + max error | ✓ | ✓ `--max-z-error` | ✓ | ✓ |
-| Lossless LERC on float data written as ZSTD/DEFLATE + predictor 3 | ✓ | ✓ | ✓ | not yet |
+| Max error in cm, m or ft, converted to each raster's height unit | ✓ | ✓ `--max-z-error 1cm` | ✓ | ✓ |
+| Lossless LERC on float data written as ZSTD/DEFLATE + predictor 3 | ✓ | ✓ | ✓ | ✓ |
+| Exact NoData edges for JPEG and WebP | ✓ | ✓ `--nodata-mask` | ✓ | ✓ |
 | Effort level (Fast / Balanced / Smallest) | ✓ | ✓ `--effort` | ✓ | ✓ |
 | Pixel size and resampling method | ✓ | ✓ `--pixel-size`, `--pixel-resampling` | ✓ | ✓ |
-| Clip to polygons (SQL filter, outside mode, NoData, crop, all-touched) | ✓ | ✓ `--clip…` | ✓ (²) | not yet (³) |
+| Clip to polygons (SQL filter, outside mode, NoData, crop, all-touched) | ✓ | ✓ `--clip…` | ✓ (²) | ✓ (³) |
 | 4th band: auto / data / transparency | ✓ | ✓ `--fourth-band` | ✓ | ✓ |
 | Sparse tiles (empty tiles left out) | ✓ | ✓ `--sparse` | ✓ | ✓ |
 | Black borders → transparent | ✓ | ✓ `--mask-black` | ✓ | ✓ |
 | Inspect, with COG validation | ✓ | ✓ `inspect` | ✓ Inspect raster | ✓ |
 | Codec Advisor (compression trial) | ✓ | ✓ `bench --kind trial` | ✓ | ✓ |
 | Read speed test | ✓ | ✓ `bench --kind speed` | not planned (⁴) | not planned |
-| Output size estimate (grid sampling, ± range) | ✓ | not yet | not planned (⁵) | not planned |
-| Output checked against the source before it is saved | ✓ | ✓ | ✓ | ✓ |
+| Output size estimate (grid sampling, ± range) | ✓ | ✓ `--dry-run` | not planned (⁵) | not planned |
+| Output checked against the source before it is saved, sample pixels included | ✓ | ✓ | ✓ | ✓ |
+| Report of a batch as JSON or CSV | not yet | ✓ `--report` | not planned | not planned |
+| Compare two rasters pixel by pixel | not yet (⁶) | ✓ `compare` | not planned | not planned |
+| Band tools, one NoData value, mosaic, split | not yet (⁶) | ✓ | not planned (⁷) | not planned |
+| New coordinate system, web map tiles | not yet (⁶) | ✓ `--to-crs`, `--web-tiles` | not planned (⁷) | not planned |
+| STAC items, watched folders | not yet (⁶) | ✓ `--stac`, `--watch` | not planned | not planned |
 
 1. **QGIS codecs.** A codec that the GDAL of this QGIS can't write stays in the menu, marked "(not in this QGIS's GDAL)". If you choose it, the run stops and says why. It isn't removed from the menu because saved models and scripts pass the menu position, and positions have to mean the same codec on every machine.
 2. **QGIS clip layers.** Any polygon layer works. A memory, database or web layer, or "Selected features only", is first written to a temporary GeoPackage by QGIS (`parameterAsCompatibleSourceLayerPathAndLayerName`).
-3. **RustGIS clip.** The registry allows it. Its `scripts/build.py` (`check_process`) only checks that the requirements file named in `plugin.json` is in the package, and has no list of allowed packages. Clip needs a vector reader (`pyogrio` or `fiona`) on top of rasterio, so the work is:
-   - add the reader to `requirements.txt`;
-   - port `cog_clip`'s rules: the outside mode, the NoData choice, crop and all-touched;
-   - extend `test_cross_engine.py` to compare clipped outputs.
+3. **RustGIS clip.** For the COG tools. The vector file is read with `pyogrio`, because rasterio cannot; the rules are those of `cog_clip.py`, and `test_cross_engine.py` compares the pixels of both engines. A rotated raster needs the desktop app.
 4. **Read speed test in QGIS.** It changes GDAL's cache size and thread count for the whole process, and inside QGIS those settings belong to QGIS.
 5. **Size estimate in QGIS.** The estimator samples tiles on several threads, but the QGIS plugin runs the engine in one thread so that its GDAL settings stay thread-local (see `qgis/raster_optimizer/gdal_scope.py`).
+6. **Not in the app window yet.** The engine and the command line have it; the screens are being designed.
+7. **QGIS has its own tools** for these: Rearrange bands, Merge, Retile and Warp.
 
 ## The QGIS workspace
 

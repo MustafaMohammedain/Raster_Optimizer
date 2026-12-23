@@ -124,10 +124,15 @@ const PARAM_HELP = {
     body: 'Auto follows the file: a band marked alpha is transparency unless its values are not strictly 0 / 255 (then the raster stays lossless), and an unmarked 4th band (NIR) is data. Data keeps band 4 as an ordinary band, lossless, even if it is marked alpha. Transparency treats band 4 as alpha even if it is not marked; JPEG then stores it as an on/off mask and partial transparency is not kept.',
     tip: 'Leave on Auto unless a drone or satellite product marks its bands wrongly.'
   },
+  nodata_mask: {
+    title: 'Exact NoData edges (JPEG, WebP)',
+    body: 'JPEG and WebP change pixel values, so along the edge of a NoData area some pixels no longer hold the NoData value and show as a thin fringe. With this on, the NoData area is stored as an on/off mask beside the image, which stays exact, and the NoData value is removed. A pixel is masked only when every band holds the NoData value.',
+    tip: 'Measured on a 2.4-megapixel RGB test image: 31,438 wrong edge pixels without it, none with it, and the file was 2% larger. QGIS and ArcGIS Pro show the mask as transparency.'
+  },
   max_z_error: {
     title: 'LERC Max Error (MAX_Z_ERROR)',
-    body: 'Maximum allowed per-pixel error in the raster\'s own units (e.g. 0.01 = 1 cm for a metric DEM). 0 is lossless; LERC uses no TIFF predictor. On float rasters, 0 is written as ZSTD (or DEFLATE) with predictor 3 instead, because lossless LERC barely compresses floats. Note: some readers (e.g. GeoServer\'s default imageio-ext GeoTIFF reader) require the GDAL-backed reader to open LERC files.',
-    tip: 'Use 0 for exact values, or 0.001–0.01 on Float32 DEMs for much smaller files.'
+    body: 'Maximum allowed error per pixel. In cm, it is converted for each raster from the height unit stored in the file (metres, feet, US survey feet); a file that names no height unit is taken as metres. "Raster\'s units" uses the number as it is, for data that is not a height, such as temperature. 0 is lossless; LERC uses no TIFF predictor. On float rasters, 0 is written as ZSTD (or DEFLATE) with predictor 3 instead, because lossless LERC barely compresses floats. Note: some readers (e.g. GeoServer\'s default imageio-ext GeoTIFF reader) require the GDAL-backed reader to open LERC files.',
+    tip: 'Use 0 for exact values, or 0.1 to 1 cm on Float32 DEMs for much smaller files.'
   },
   predictor: {
     title: 'TIFF Predictor',
@@ -240,11 +245,13 @@ const DEFAULT_FORM = {
   zstd_level: 6,
   jpeg_quality: 80,
   max_z_error: 0,
+  max_z_error_unit: 'cm',        // 'cm': converted to each raster's height unit; 'file': the raster's own numbers
   quality_mode: 'lossless',
   type_chosen: false,            // the codec list unlocks once Lossless or Lossy is chosen
   adv_codecs: false,
   keep_lossless_lerc: false,
   fourth_band: 'auto',
+  nodata_mask: false,
   predictor: 'auto',
   tiled: true,
   blocksize: 512,
@@ -282,8 +289,8 @@ const PRESETS = {
                                     compress: { compression: 'JPEG', jpeg_quality: 85 } },
   dem:      { label: 'DEM',   cog: { compression: 'ZSTD', effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
                                     compress: { compression: 'ZSTD', zstd_level: 6, predictor: 'auto' } },
-  dem_lossy: { label: 'DEM', cog: { compression: 'LERC_DEFLATE', max_z_error: 0.01, effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
-                                    compress: { compression: 'LERC_DEFLATE', max_z_error: 0.01, zlevel: 6 } },
+  dem_lossy: { label: 'DEM', cog: { compression: 'LERC_DEFLATE', max_z_error: 1, max_z_error_unit: 'cm', effort: 'balanced', blocksize: 512, overviews: true, resampling: 'AVERAGE' },
+                                    compress: { compression: 'LERC_DEFLATE', max_z_error: 1, max_z_error_unit: 'cm', zlevel: 6 } },
   thematic: { label: 'Thematic',    cog: { compression: 'DEFLATE', effort: 'max', blocksize: 256, overviews: true, resampling: 'NEAREST' },
                                     compress: { compression: 'DEFLATE', zlevel: 9, predictor: 'auto' } },
   archive:  { label: 'Max Archive', cog: { compression: 'DEFLATE', effort: 'max', blocksize: 512, overviews: true, resampling: 'AUTO' },
@@ -317,6 +324,13 @@ const CODEC_GROUPS = {
   lossy:    { main: ['LERC_DEFLATE', 'JPEG', 'WEBP'], adv: ['LERC', 'LERC_ZSTD'] },
 };
 const LERC = new Set(['LERC', 'LERC_DEFLATE', 'LERC_ZSTD']);
+const LERC_DTYPES = new Set(['Byte', 'Int8', 'UInt16', 'Int16', 'UInt32', 'Int32', 'Float32', 'Float64']);   // common.LERC_DTYPES
+// Auto-route + Lossy writes float rasters with LERC within this error (engine: common.AUTO_LOSSY_MAX_Z_ERROR)
+const AUTO_LOSSY_MZE = 1, AUTO_LOSSY_UNIT = 'cm';
+// The max error as text: "1 cm", or the bare number in the raster's own units
+const mzeText = f => `${Number(f.max_z_error || 0)}${f.max_z_error_unit === 'cm' ? ' cm' : ''}`;
+// Settings saved before 1.3 have no unit: their number was in the raster's own units
+const withMzeUnit = f => (f && Number(f.max_z_error) > 0 && !f.max_z_error_unit ? { ...f, max_z_error_unit: 'file' } : f);
 const codecLabel = c => ({ WEBP: 'WebP', LERC_DEFLATE: 'LERC+DEFLATE', LERC_ZSTD: 'LERC+ZSTD' }[c] || c);
 const isLercLossy = (comp, mze) => LERC.has(comp) && Number(mze || 0) > 0;
 const qualityOf = (comp, mze) => (LOSSY.has(comp) || isLercLossy(comp, mze)) ? 'lossy' : 'lossless';
@@ -351,7 +365,7 @@ const S = {
 
 // Settings a raster can have of its own; output folder, naming, clip and mode stay batch-wide.
 const PER_FILE_KEYS = ['auto_route', 'quality_mode', 'compression', 'effort', 'zlevel', 'zstd_level', 'jpeg_quality',
-  'max_z_error', 'keep_lossless_lerc', 'adv_codecs', 'fourth_band', 'predictor', 'blocksize', 'overviews', 'resampling',
+  'max_z_error', 'max_z_error_unit', 'keep_lossless_lerc', 'adv_codecs', 'fourth_band', 'nodata_mask', 'predictor', 'blocksize', 'overviews', 'resampling',
   'compress_tiled', 'compress_blocksize', 'compress_overviews', 'compress_resampling', 'mask_black',
   'pixel_size_enabled', 'pixel_size', 'pixel_resampling', 'sparse_tiles'];
 

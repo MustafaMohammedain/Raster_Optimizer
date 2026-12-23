@@ -13,6 +13,7 @@ are read; nothing here writes one (see inspector._KeepAuxXml).
 """
 import json
 import os
+import shutil
 import sys
 import traceback
 
@@ -21,8 +22,8 @@ from .common import PipeFeedback, keep_system_awake, reconfigure_utf8
 
 def _load_gdal():
     from osgeo import gdal
-    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, verify
-    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compress, estimator, inspector, verify):
+    from . import bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, stac, tiles, verify
+    for mod in (bench, cog, cog_clip, cog_helpers, cog_plan, compare, compress, estimator, inspector, prepare, reproject, stac, tiles, verify):
         mod.gdal = gdal
     gdal.UseExceptions()
     return gdal
@@ -46,9 +47,14 @@ def run_worker(cfg_path):
             fb.push_info('Open the GDAL engine window to select or install GDAL.')
             fb.done(0, 0)
             return 2
-        from . import bench, cog, compress
-        known = (cog.COGError, compress.CompressError, bench.BenchError)
+        from . import bench, cog, compress, tiles
+        known = (cog.COGError, compress.CompressError, bench.BenchError, tiles.TilesError)
+        folder = None
         try:
+            if mode != "bench":
+                cfg, folder = tiles.expand(cfg, fb.push_info)
+                if cfg.get("stac"):
+                    fb.on_result = _stac_writer(cfg, fb)
             if mode == "compress":
                 ok, count, skipped = compress.RasterCompressor().run(cfg, fb)
             elif mode == "bench":
@@ -63,12 +69,30 @@ def run_worker(cfg_path):
             fb.push_info("UNEXPECTED ERROR:\n" + traceback.format_exc())
             fb.done(0, 0)
             return 2
+        finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
         fb.done(ok, count, skipped)
         if fb.failed and (ok or skipped):
             return 3            # finished, but some files failed
         return 0 if (ok or skipped) else 1
     finally:
         fb.close()
+
+
+def _stac_writer(cfg, fb):
+    """Writes a STAC item for each finished output. A failure is a warning: the raster itself is fine."""
+    from . import stac
+
+    def write(row):
+        if row.get("status") != "OK":
+            return
+        try:
+            row["stac"], note = stac.write(row["output"], row["input"], cfg.get("stac_datetime") or None)
+            fb.push_info("  STAC item: {}  ({})".format(os.path.basename(row["stac"]), note))
+        except Exception as exc:
+            fb.push_info("  WARNING: no STAC item for {}: {}".format(os.path.basename(row["output"]), exc))
+    return write
 
 
 def _emit(marker, obj):
@@ -166,8 +190,16 @@ def run_estimate(cfg_path):
         req = json.load(fh)
     try:
         _load_gdal()
-        from . import estimator
-        out = estimator.estimate_output(req)
+        from . import estimator, tiles
+        notes = []
+        req, folder = tiles.expand(req, notes.append)
+        try:
+            out = estimator.estimate_output(req)
+        finally:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+        if notes:
+            out["notes"] = notes
     except Exception as exc:
         out = dict(error=str(exc) or exc.__class__.__name__)
     _emit("@@ESTIMATE@@", out)
@@ -185,4 +217,18 @@ def run_dryrun(cfg_path):
     except Exception as exc:
         out = dict(error=str(exc) or exc.__class__.__name__)
     _emit("@@DRYRUN@@", out)
+    return 0
+
+
+def run_compare(cfg_path):
+    reconfigure_utf8()
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        req = json.load(fh)
+    try:
+        _load_gdal()
+        from . import compare
+        out = compare.compare(req["first"], req["second"], req.get("difference"))
+    except Exception as exc:
+        out = dict(error=str(exc) or exc.__class__.__name__)
+    _emit("@@COMPARE@@", out)
     return 0

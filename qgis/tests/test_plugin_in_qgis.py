@@ -28,6 +28,7 @@ import glob
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -144,7 +145,8 @@ def check_interface(plugin, iface, processing):
     titles = []
     for alg_id in ["rasteroptimizer:" + i for i in ("optimizecog", "compressgeotiff", "inspect", "codecadvisor")]:
         dlg = processing.createAlgorithmDialog(alg_id)
-        titles.append(dlg.windowTitle() if dlg is not None else None)
+        # QGIS 4.4 shows the tool in a widget without a window title of its own, so ask which tool it holds
+        titles.append(dlg.algorithm().displayName() if dlg is not None else None)
         if dlg is not None:
             dlg.deleteLater()
     check("the tool dialogs open", titles == order, titles)
@@ -235,6 +237,36 @@ def check_new_options(processing, tmp, ins, before):
     ds = gdal.Open(res["OUTPUT_FILES"][0]) if res["OUTPUT_FILES"] else None
     got = (ds.RasterCount, ds.GetRasterBand(1).GetMaskFlags()) if ds else None
     check("4th band 'transparency' in Compress: 3 bands and a mask", got == (3, gdal.GMF_PER_DATASET), got)
+
+    # LERC max error in cm on a DEM in feet, and exact NoData edges in JPEG
+    feet = os.path.join(tmp, "feet.tif")
+    drv = gdal.GetDriverByName("GTiff")
+    ds = drv.Create(feet, 300, 300, 1, gdal.GDT_Float32)
+    ds.GetRasterBand(1).SetUnitType("ft")
+    ds.GetRasterBand(1).WriteRaster(0, 0, 300, 300, struct.pack("90000f", *(200 + (i * 7919 % 1000) / 50 for i in range(90000))))
+    ds = None
+    holed = os.path.join(tmp, "holed.tif")
+    ds = drv.Create(holed, 300, 300, 3, gdal.GDT_Byte)
+    for i in range(1, 4):
+        ds.GetRasterBand(i).SetNoDataValue(0)
+        ds.GetRasterBand(i).WriteRaster(0, 0, 300, 300, bytes(0 if x < 77 + y // 3 else 90 + x * y % 100
+                                                              for y in range(300) for x in range(300)))
+    ds = None
+    units, masks = [], []
+    for alg, codec in (("optimizecog", 7), ("compressgeotiff", 7)):
+        res = processing.run("rasteroptimizer:" + alg, {"INPUT": [feet], "CODEC": codec, "MAX_Z_ERROR": 1, "MAX_Z_ERROR_UNIT": 1,
+                                                        "OUTPUT": os.path.join(tmp, "u_" + alg), "LOAD": False})
+        units.append(gdal.Open(res["OUTPUT_FILES"][0]).GetMetadataItem("MAX_Z_ERROR", "IMAGE_STRUCTURE"))
+    check("LERC max error: 1 cm is 0.0328 on a DEM in feet", [round(float(u or 0), 4) for u in units] == [0.0328] * 2, units)
+    for alg in ("optimizecog", "compressgeotiff"):
+        res = processing.run("rasteroptimizer:" + alg, {"INPUT": [holed], "CODEC": 4, "NODATA_MASK": True,
+                                                        "OUTPUT": os.path.join(tmp, "m_" + alg), "LOAD": False})
+        ds = gdal.Open(res["OUTPUT_FILES"][0])
+        mask = ds.GetRasterBand(1).GetMaskBand().ReadRaster(0, 0, 300, 300)
+        masks.append(ds.GetRasterBand(1).GetNoDataValue() is None and all(
+            (mask[y * 300 + x] == 0) == (x < 77 + y // 3) for y in range(300) for x in range(300)))
+        ds = None
+    check("exact NoData edges: the JPEG mask is the NoData area, pixel for pixel", masks == [True, True], masks)
     ds = None
 
     # codec availability: the menu keeps its order; a missing codec is marked and refused

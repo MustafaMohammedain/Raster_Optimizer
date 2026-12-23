@@ -205,8 +205,8 @@ class TestEstimatorDirectIO(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import numpy as np
-        from rasteropt import estimator
-        estimator.gdal = _gdal
+        from rasteropt import estimator, verify
+        estimator.gdal = verify.gdal = _gdal          # as rasteropt.worker does
         cls.est = estimator
         cls.tmp = tempfile.mkdtemp()
         cls.path = os.path.join(cls.tmp, "strips_f32.tif")

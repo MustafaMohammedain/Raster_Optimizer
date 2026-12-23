@@ -3,7 +3,7 @@ from qgis.core import (QgsProcessingParameterBoolean, QgsProcessingParameterEnum
                        QgsProcessingParameterNumber)
 
 from ..engine import compress
-from .base import (BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, checked_codec, codec_labels, double_type,
+from .base import (BLOCKSIZES, FOLDER_TYPES, EngineAlgorithm, advanced, checked_codec, codec_labels,
                    integer_type)
 
 CODECS = [("AUTO", "Auto-route (a codec for each raster, by its data type)"),
@@ -22,7 +22,6 @@ class CompressGeoTiff(EngineAlgorithm):
     ZLEVEL = "ZLEVEL"
     ZSTD_LEVEL = "ZSTD_LEVEL"
     QUALITY = "QUALITY"
-    MAX_Z_ERROR = "MAX_Z_ERROR"
     KEEP_LOSSLESS_LERC = "KEEP_LOSSLESS_LERC"
     PREDICTOR = "PREDICTOR"
     TILED = "TILED"
@@ -65,9 +64,7 @@ class CompressGeoTiff(EngineAlgorithm):
                                                        minValue=1, maxValue=22))
         self.addParameter(QgsProcessingParameterNumber(self.QUALITY, "Quality (JPEG, WebP)", integer_type(), 85,
                                                        minValue=1, maxValue=100))
-        self.addParameter(QgsProcessingParameterNumber(
-            self.MAX_Z_ERROR, "LERC max error per pixel (0 = lossless)",
-            double_type(), 0.0, minValue=0.0))
+        self.add_max_error_parameters()
         self.addParameter(advanced(QgsProcessingParameterBoolean(
             self.KEEP_LOSSLESS_LERC,
             "Keep LERC at max error 0 for float rasters (default: written as ZSTD with predictor 3, about half the size)",
@@ -89,6 +86,7 @@ class CompressGeoTiff(EngineAlgorithm):
         not_files, cfg = self.common_cfg(parameters, context)
         codec = checked_codec(CODECS, self.parameterAsEnum(parameters, self.CODEC, context))
         cfg.update(self.band_cfg(parameters, context))
+        cfg.update(self.max_error_cfg(parameters, context))
         cfg.update(
             mode="compress",
             auto_route=codec == "AUTO",
@@ -96,7 +94,6 @@ class CompressGeoTiff(EngineAlgorithm):
             zlevel=self.parameterAsInt(parameters, self.ZLEVEL, context),
             zstd_level=self.parameterAsInt(parameters, self.ZSTD_LEVEL, context),
             jpeg_quality=self.parameterAsInt(parameters, self.QUALITY, context),
-            max_z_error=self.parameterAsDouble(parameters, self.MAX_Z_ERROR, context),
             keep_lossless_lerc=self.parameterAsBool(parameters, self.KEEP_LOSSLESS_LERC, context),
             predictor=PREDICTORS[self.parameterAsEnum(parameters, self.PREDICTOR, context)][0],
             tiled=self.parameterAsBool(parameters, self.TILED, context),

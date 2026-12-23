@@ -1,7 +1,7 @@
 """Smoke test for the Windows bundle. Run it with the bundled python\\python.exe and a clean
 environment (tools/build_windows.ps1 -Test does this):
 
-    "Raster Optimizer 1.2.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
+    "Raster Optimizer 1.3.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
 
 Checks that everything the app needs comes from the bundle: GDAL (with the COG driver), Tk for the
 file dialogs, numpy, the app itself, a real conversion through the command line, and that the app
@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 BUNDLE = os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
 failures = []
@@ -75,7 +76,65 @@ if made:
 from rasteropt import engine  # noqa: E402
 eng = engine.find_best_engine()
 picked = (eng or {}).get("python", "")
-check("app picks the bundled GDAL engine", bool(picked) and inside(picked), picked)
+check("app picks the bundled GDAL engine", bool(picked) and inside(picked),
+      picked or engine.probe_candidate(dict(python=sys.executable, kind="python"))["info"])
+
+# A PC where another program has set PROJ_LIB: the bundled GDAL still works, on a raster with a coordinate system
+from osgeo import osr  # noqa: E402
+srs = osr.SpatialReference()
+srs.ImportFromEPSG(32640)
+src = os.path.join(tmp, "utm.tif")
+ds = gdal.GetDriverByName("GTiff").Create(src, 512, 512, 1, gdal.GDT_Float32)
+ds.SetGeoTransform((500000, 1, 0, 2600000, 0, -1))
+ds.SetProjection(srs.ExportToWkt())
+ds.GetRasterBand(1).Fill(42.5)
+ds = None
+for label, value in (("wrong", tmp), ("empty", "")):
+    out = os.path.join(tmp, "out_" + label)
+    r = subprocess.run([sys.executable, "-m", "rasteropt", "--cli", "cog", src, "-o", out, "-c", "ZSTD"],
+                       capture_output=True, text=True, timeout=300, cwd=tmp,
+                       env=dict(os.environ, PROJ_LIB=value, PROJ_DATA=value, GDAL_DATA=value))
+    made = os.listdir(out) if os.path.isdir(out) else []
+    o = gdal.Open(os.path.join(out, made[0])) if made else None
+    check("conversion with a PROJ_LIB that is " + label,
+          r.returncode == 0 and o is not None and o.GetSpatialRef() is not None and o.GetSpatialRef().GetAuthorityCode(None) == "32640",
+          "" if r.returncode == 0 else (r.stdout + r.stderr)[-400:])
+    o = None
+
+
+def start_up(home):
+    """Seconds until the app's server answers, and until it has found its GDAL engine."""
+    import json
+    import re
+    import urllib.request
+    t0 = time.perf_counter()
+    app = subprocess.Popen([sys.executable, "-u", "-m", "rasteropt", "--no-browser", "--port", "0"], cwd=home,
+                           env=dict(os.environ, APPDATA=home, HOME=home), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        found = next((m for m in (re.search(r"(http://127[.0-9:]+)/[?]t=(\S+)", ln) for ln in app.stdout) if m), None)
+        if found is None:
+            return None
+        request = urllib.request.Request(found.group(1) + "/api/poll",
+                                         headers={"X-Token": found.group(2)})
+        served = None
+        while time.perf_counter() - t0 < 120:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                state = json.load(answer)
+            served = served or time.perf_counter() - t0
+            if state.get("engine"):
+                return served, time.perf_counter() - t0
+            time.sleep(0.1)
+    finally:
+        app.terminate()
+        app.wait(20)
+        app.stdout.close()
+    return None
+
+
+home = tempfile.mkdtemp(prefix="ro_start_")
+times = [start_up(home), start_up(home)]                # the first start probes GDAL, the second uses the saved engine
+check("start-up: app answering / GDAL ready, first and second start", all(times),
+      "; ".join("{:.1f} / {:.1f} s".format(*t) if t else "no answer" for t in times))
 
 print()
 print("FAILED: " + ", ".join(failures) if failures else "All checks passed.")

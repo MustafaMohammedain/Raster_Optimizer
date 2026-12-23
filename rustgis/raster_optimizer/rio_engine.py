@@ -21,6 +21,7 @@ Provides:
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import shutil
@@ -59,13 +60,19 @@ from rasteropt.cog_base import (  # noqa: E402
 from rasteropt.common import (  # noqa: E402
     DEFAULT_FILTER,
     DTYPE_BYTES,
+    FILE_UNITS,
     IF_EXISTS_MODES,
     compute_savings,
+    error_in_raster,
     file_size_bytes,
     fmt_bytes,
     fmt_time,
     gather_inputs,
+    CLASS_DTYPES,
+    lerc_refusal,
+    looks_like_classes,
     lossless_lerc_swap,
+    metres_per_unit,
     route_codec,
 )
 
@@ -135,6 +142,23 @@ def _parse_max_z_error(value: Any) -> float:
     return mze
 
 
+def _lerc_limit(src_path: str, value: Any, unit: str) -> tuple[float, str | None]:
+    """The LERC max error in the numbers ``src_path`` stores, and a note (rule of the GDAL engine,
+    verify.lerc_limit): a length is converted with each band's height unit and scale."""
+    mze = _parse_max_z_error(value)
+    unit = str(unit or FILE_UNITS).strip().lower()
+    if unit == FILE_UNITS or not mze:
+        return mze, None
+    if metres_per_unit(unit) is None:
+        raise OptimizerError(f"Unknown unit for the LERC max error: {unit!r} (use file, cm, m or ft).")
+    with rasterio.open(src_path) as src:
+        bands = [(error_in_raster(mze, unit, name or "", scale), (name or "").strip())
+                 for name, scale in zip(src.units, src.scales)]
+    limit, name = min(bands, key=lambda b: b[0])
+    known = f"height unit: {name}" if metres_per_unit(name) else "no height unit named in the file: metres assumed"
+    return limit, f"Max error: {mze:g} {unit} = {limit:g} in this raster ({known})"
+
+
 def resolve_predictor(
     predictor_mode: str,
     dtype_name: str,
@@ -146,6 +170,8 @@ def resolve_predictor(
     is_float = dtype_name in _FLOAT_DTYPES
     is_int = dtype_name in _INT_DTYPES
 
+    if nbits not in (None, 1, 8, 16, 32, 64) and mode != "1":           # libtiff has no predictor for these
+        return "1", f"{nbits}-bit values are packed: no predictor"
     if mode == "auto":
         if is_float:
             return "3", "auto (Float -> floating-point predictor 3)"
@@ -300,12 +326,31 @@ def _resolve_pixel_resampling(mode: str, ovr_res: str) -> str:
     return m if m in _RESAMPLING_MAP else ovr_res
 
 
+def _class_like(path: str) -> bool:
+    """A single integer band that holds classes but has no palette: same rule as rasteropt.verify.class_like."""
+    try:
+        with rasterio.open(path) as ds:
+            if ds.count != 1 or _gdal_dtype(ds.dtypes[0]) not in CLASS_DTYPES:
+                return False
+            windows = [w for _, w in ds.block_windows(1)]
+            step = max(1, len(windows) * int(windows[0].width * windows[0].height) // 4_000_000)
+
+            def rows():
+                for w in windows[::step]:
+                    data = ds.read(1, window=w)
+                    for r in range(0, data.shape[0], max(1, data.shape[0] // 64)):
+                        yield data[r].tolist()
+            return looks_like_classes(rows())
+    except Exception:
+        return False
+
+
 def _resolve_ovr_resampling(mode: str, has_ct: bool, nbits: int | None, dtype_name: str,
-                            band_count: int | None = None) -> str:
+                            band_count: int | None = None, class_like: bool = False) -> str:
     m = str(mode or "AUTO").upper()
     if m in ("AVERAGE", "NEAREST", "BILINEAR", "CUBIC", "LANCZOS"):
         return m
-    if has_ct or nbits == 1:
+    if has_ct or nbits == 1 or class_like:
         return "NEAREST"
     return "LANCZOS" if (dtype_name in ("uint8", "Byte") and band_count in (3, 4)) else "AVERAGE"
 
@@ -409,6 +454,155 @@ def _verify_output(
     except Exception as exc:
         errors.append(f"written file could not be verified: {exc}")
     return errors, warnings
+
+
+class _NoDataMoved(Exception):
+    """Lossy LERC moved NoData pixels off the NoData value."""
+
+
+def _check_sample_pixels(src_path: str, out_path: str, codec: str, max_z_error: float | None) -> None:
+    """Compare up to 25 windows with the source: GDAL can fail to encode a tile and still return a file
+    with the right size and tags, but zeros for pixels. Same check as rasteropt.verify.sample_differs."""
+    with rasterio.open(src_path) as src, rasterio.open(out_path) as out:
+        size_x, size_y = min(256, src.width), min(256, src.height)
+        for y in sorted({round(j * (src.height - size_y) / 4) for j in range(5)}):
+            for x in sorted({round(i * (src.width - size_x) / 4) for i in range(5)}):
+                w = Window(x, y, size_x, size_y)
+                for i in range(1, min(src.count, out.count) + 1):
+                    a, b = src.read(i, window=w), out.read(i, window=w)
+                    if codec in ("JPEG", "WEBP"):
+                        bad = np.ptp(a) > 32 and np.ptp(b) == 0 and out.read_masks(i, window=w).min() == 255
+                    elif codec in LERC_NAMES:
+                        # LERC stores 0 under full transparency, and NoData has a check of its own
+                        seen = (src.read_masks(i, window=w) > 0) & np.isfinite(a)
+                        p, q = a[seen], b[seen]
+                        if not np.iscomplexobj(p):
+                            p, q = p.astype(np.float64), q.astype(np.float64)       # no wrap-around in p - q
+                        bad = bool(np.any(np.abs(p - q) > (max_z_error or 0.0) * 1.001 + 1e-6 * np.abs(p)))
+                    else:
+                        bad = a.tobytes() != b.tobytes()
+                    if bad:
+                        raise OptimizerError(f"Output check failed: band {i} differs from the source near column "
+                                             f"{x + size_x // 2}, row {y + size_y // 2}. The output was not saved.")
+
+
+def _check_lerc_nodata(src_path: str, out_path: str) -> None:
+    """Raise ``_NoDataMoved`` when lossy LERC changed which pixels hold the NoData value.
+
+    LERC rounds NoData pixels like any other. A value above the data (9999, 32767) or inside its
+    range (0 on a coastal DEM) can come back as 9998.99: no longer NoData, but an elevation. Same
+    check as rasteropt.verify.nodata_changed."""
+    with rasterio.open(src_path) as src, rasterio.open(out_path) as out:
+        for i in range(1, min(src.count, out.count) + 1):
+            nodata = src.nodatavals[i - 1]
+            if nodata is None or nodata != nodata:         # NaN is kept as a mask
+                continue
+            value = np.dtype(src.dtypes[i - 1]).type(nodata)
+            rows = max(1, min(1024, 16_000_000 // max(1, src.width)))
+            for y in range(0, src.height, rows):
+                w = Window(0, y, src.width, min(rows, src.height - y))
+                if not np.array_equal(src.read(i, window=w) == value, out.read(i, window=w) == value):
+                    raise _NoDataMoved(f"NoData pixels of band {i} no longer hold {nodata:g}")
+
+
+def _lossless_when_nodata_moves(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Write the raster again, lossless, when lossy LERC would turn NoData into elevations."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, **options: Any) -> dict[str, Any]:
+        try:
+            return write(src_path, out_path, **options)
+        except _NoDataMoved as exc:
+            result = write(src_path, out_path, **{**options, "codec": "ZSTD"})
+            result["notes"] = [
+                f"WARNING: {exc}. The max error moves this NoData value, because it lies above or inside the "
+                "data range, so this raster was written lossless (ZSTD) instead. A NoData value below the "
+                "data, such as -9999, keeps LERC.",
+                *result.get("notes", []),
+            ]
+            return result
+    return run
+
+
+def _clip_first(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """Clip the raster to a temporary file first when ``clip_path`` is given, then write that file."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, *, clip_path: str = "", clip_layer: str = "", clip_where: str = "",
+            clip_mode: str = "auto", clip_nodata: str = "", clip_crop: bool = True, clip_all_touched: bool = False,
+            **options: Any) -> dict[str, Any]:
+        if not str(clip_path or "").strip():
+            return write(src_path, out_path, **options)
+        if _paths_refer_to_same_file(src_path, out_path):
+            raise OptimizerError("Output would overwrite the source file — choose a different output path.")
+        from vector_clip import ClipError, clip_raster
+        t0 = time.perf_counter()
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        stage_dir = tempfile.mkdtemp(prefix=".ro_clip_", dir=os.path.dirname(os.path.abspath(out_path)))
+        try:
+            clipped = os.path.join(stage_dir, os.path.basename(src_path) + ".tif")
+            if options.get("progress"):
+                options["progress"](f"Clipping {os.path.basename(src_path)}...")
+            with rasterio.Env(GDAL_PAM_ENABLED="NO"):
+                notes = clip_raster(src_path, clipped, clip_path=clip_path, layer=clip_layer, where=clip_where,
+                                    mode=str(clip_mode or "auto").lower(), nodata=clip_nodata, crop=clip_crop,
+                                    all_touched=clip_all_touched, codec=str(options.get("codec") or "AUTO").upper())
+            result = write(clipped, out_path, **options)
+        except ClipError as exc:
+            raise OptimizerError(str(exc)) from exc
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        result.update(input=src_path, elapsed_s=time.perf_counter() - t0, notes=notes + result.get("notes", []),
+                      **compute_savings(file_size_bytes(src_path), result["final_bytes"]))
+        return result
+    return run
+
+
+def _exact_nodata_edges(write: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """With ``nodata_mask``: before JPEG or WebP, turn NoData into an on/off mask (rule of the GDAL engine,
+    verify.nodata_as_mask). A pixel is masked when every band holds its NoData value."""
+    @functools.wraps(write)
+    def run(src_path: str, out_path: str, *, nodata_mask: bool = False, **options: Any) -> dict[str, Any]:
+        if not nodata_mask:
+            return write(src_path, out_path, **options)
+        codec = str(options.get("codec") or "AUTO").upper()
+        with rasterio.open(src_path) as src:
+            image = src.dtypes[0] == "uint8" and not _has_colormap(src) and _band_nbits(src) != 1
+            lossy = codec in ("JPEG", "WEBP") or (codec == "AUTO" and src.count == 3)
+            convert = (image and lossy and None not in src.nodatavals and not _has_per_dataset_mask(src)
+                       and ColorInterp.alpha not in src.colorinterp)
+        if not convert:
+            return write(src_path, out_path, **options)
+        t0 = time.perf_counter()
+        stage_dir = tempfile.mkdtemp(prefix="ro_stage_")
+        try:
+            staged = os.path.join(stage_dir, os.path.basename(src_path) + ".tif")
+            with rasterio.Env(GDAL_PAM_ENABLED="NO", GDAL_TIFF_INTERNAL_MASK="YES"), rasterio.open(src_path) as src:
+                profile = dict(driver="GTiff", width=src.width, height=src.height, count=src.count, dtype="uint8",
+                               crs=src.crs, transform=src.transform, tiled=True, blockxsize=512, blockysize=512,
+                               compress="DEFLATE", zlevel=1, BIGTIFF="IF_SAFER")
+                if src.count == 4:
+                    profile["ALPHA"] = "NO"
+                with rasterio.open(staged, "w", **profile) as dst:
+                    dst.colorinterp = src.colorinterp
+                    dst.update_tags(**src.tags())
+                    for _, w in dst.block_windows(1):
+                        data = src.read(window=w)
+                        dst.write(data, window=w)
+                        hidden = np.all([data[i] == nd for i, nd in enumerate(src.nodatavals)], axis=0)
+                        dst.write_mask(np.where(hidden, 0, 255).astype(np.uint8), window=w)
+                nodata = src.nodata
+            result = write(staged, out_path, **options)
+        finally:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        with rasterio.open(result["output"]) as out:
+            if not _has_per_dataset_mask(out):
+                os.remove(result["output"])
+                raise OptimizerError("Output check failed: the NoData mask is missing. The output was not saved.")
+        result.update(input=src_path, elapsed_s=time.perf_counter() - t0,
+                      notes=[f"NoData {nodata:g} is stored as an exact on/off mask instead of a pixel value.",
+                             *result.get("notes", [])],
+                      **compute_savings(file_size_bytes(src_path), result["final_bytes"]))
+        return result
+    return run
 
 
 def _remove_tmp_sidecars(tmp_path: str) -> None:
@@ -885,6 +1079,9 @@ def _stage_preprocessed_source(
 
 # --------------------------------------------------------------------------- Optimize (COG)
 
+@_clip_first
+@_exact_nodata_edges
+@_lossless_when_nodata_moves
 def optimize_one_cog(
     src_path: str,
     out_path: str,
@@ -893,6 +1090,7 @@ def optimize_one_cog(
     effort: str = "balanced",
     quality: int = 80,
     max_z_error: float = 0.0,
+    max_z_error_unit: str = FILE_UNITS,
     keep_lossless_lerc: bool = False,
     blocksize: int = 512,
     overviews: bool = True,
@@ -942,7 +1140,12 @@ def optimize_one_cog(
         comp = want_codec
 
     # Lossless LERC hardly compresses float data: same rule as the GDAL engine (common.lossless_lerc_swap)
-    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    limit = 0.0
+    if comp in LERC_NAMES:
+        limit, unit_note = _lerc_limit(src_path, max_z_error, max_z_error_unit)
+        if unit_note:
+            notes.append(unit_note)
+    _swap = lossless_lerc_swap(comp, limit, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
     if _swap:
         notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
                      "with predictor 3 (same pixels, about half the size).")
@@ -978,11 +1181,9 @@ def optimize_one_cog(
 
     mze: float | None = None
     if comp in LERC_NAMES:
-        mze = _parse_max_z_error(max_z_error)
-        if dtype_name.startswith("C"):
-            raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
-        if nbits == 1:
-            raise OptimizerError(f"{comp} COG does not support 1-bit rasters. Use DEFLATE or LZW.")
+        mze = limit
+        if lerc_refusal(comp, dtype_name, nbits):
+            raise OptimizerError(lerc_refusal(comp, dtype_name, nbits))
         if has_ct and mze > 0.0:
             raise OptimizerError(
                 "Error-bounded LERC (max_z_error > 0) can alter palette class indices; use max_z_error=0 for lossless or DEFLATE."
@@ -990,7 +1191,8 @@ def optimize_one_cog(
 
     bs = int(blocksize) if int(blocksize) in BLOCK_SIZES else 512
     eff_key = effort if effort in ("fast", "balanced", "max") else "balanced"
-    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name, eff_bands)
+    ovr_res = _resolve_ovr_resampling(resampling, has_ct, nbits, dtype_name, eff_bands,
+                                      class_like=not has_ct and nbits != 1 and _class_like(src_path))
 
     cog_opts: dict[str, Any] = {
         "driver": "COG",
@@ -1077,6 +1279,9 @@ def optimize_one_cog(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        _check_sample_pixels(work_src, tmp_path, comp, mze)
+        if comp in LERC_NAMES and mze > 0:
+            _check_lerc_nodata(work_src, tmp_path)
 
         _replace_output(tmp_path, out_path)
     except Exception:
@@ -1106,6 +1311,8 @@ def optimize_one_cog(
 
 # --------------------------------------------------------------------------- Compress (GeoTIFF)
 
+@_exact_nodata_edges
+@_lossless_when_nodata_moves
 def compress_one_geotiff(
     src_path: str,
     out_path: str,
@@ -1115,6 +1322,7 @@ def compress_one_geotiff(
     zstd_level: int = 9,
     quality: int = 85,
     max_z_error: float = 0.0,
+    max_z_error_unit: str = FILE_UNITS,
     keep_lossless_lerc: bool = False,
     predictor: str = "auto",
     tiled: bool = True,
@@ -1165,7 +1373,12 @@ def compress_one_geotiff(
         if want_codec not in COMPRESS_NAMES:
             raise OptimizerError(f"Unsupported compression codec: {want_codec}")
         comp = want_codec
-    _swap = lossless_lerc_swap(comp, max_z_error, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
+    limit = 0.0
+    if comp in LERC_NAMES:
+        limit, unit_note = _lerc_limit(src_path, max_z_error, max_z_error_unit)
+        if unit_note:
+            notes.append(unit_note)
+    _swap = lossless_lerc_swap(comp, limit, dtype_name, zstd_ok=True, keep_lerc=keep_lossless_lerc)
     if _swap:
         notes.append(f"{comp} with max error 0 barely compresses {dtype_name} data: written as {_swap} "
                      "with predictor 3 (same pixels, about half the size).")
@@ -1192,9 +1405,9 @@ def compress_one_geotiff(
     elif comp == "ZSTD":
         co["ZSTD_LEVEL"] = max(1, min(22, int(zstd_level)))
     elif comp in LERC_NAMES:
-        mze = _parse_max_z_error(max_z_error)
-        if dtype_name.startswith("C"):
-            raise OptimizerError(f"{comp} does not support complex data type ({dtype_name}). Use DEFLATE or ZSTD.")
+        mze = limit
+        if lerc_refusal(comp, dtype_name, nbits):
+            raise OptimizerError(lerc_refusal(comp, dtype_name, nbits))
         if has_ct and mze > 0.0:
             raise OptimizerError(
                 "Error-bounded LERC (max_z_error > 0) can alter palette class indices; use max_z_error=0 for lossless or DEFLATE."
@@ -1304,7 +1517,8 @@ def compress_one_geotiff(
                 rshutil.copy(src_path, tmp_path, **co)
 
             if overviews:
-                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name, expected["bands"])
+                ovr_res_name = _resolve_ovr_resampling(ovr_resampling, has_ct, nbits, dtype_name, expected["bands"],
+                                                       class_like=not has_ct and nbits != 1 and _class_like(src_path))
                 levels = _auto_overview_levels(expected["width"], expected["height"], bs)
                 if levels:
                     if progress:
@@ -1348,6 +1562,9 @@ def compress_one_geotiff(
         notes.extend(v_warnings)
         if v_errors:
             raise OptimizerError("Post-write verification failed: " + "; ".join(v_errors))
+        _check_sample_pixels(src_path, tmp_path, comp, mze)
+        if comp in LERC_NAMES and mze > 0:
+            _check_lerc_nodata(src_path, tmp_path)
 
         _replace_output(tmp_path, out_path)
     except Exception:

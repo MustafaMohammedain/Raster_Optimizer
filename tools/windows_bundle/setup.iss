@@ -1,6 +1,6 @@
 ; Inno Setup script for the Raster Optimizer setup file (preview). Built by tools/build_windows.ps1 -Setup,
 ; which passes the version, the bundle folder and the repository folder:
-;   ISCC.exe /DAppVersion=1.2.0 /DSourceDir=<bundle> /DRepoDir=<repo> /O<out> tools\windows_bundle\setup.iss
+;   ISCC.exe /DAppVersion=1.3.0 /DSourceDir=<bundle> /DRepoDir=<repo> /O<out> tools\windows_bundle\setup.iss
 ; It installs the same folder as the zip. By default it installs for the current user only, with no
 ; administrator rights; an administrator can choose "all users" in the first dialog.
 

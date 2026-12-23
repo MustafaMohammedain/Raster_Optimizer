@@ -27,7 +27,6 @@ class OptimizeToCog(EngineAlgorithm):
     CODEC = "CODEC"
     LEVEL = "LEVEL"
     QUALITY = "QUALITY"
-    MAX_Z_ERROR = "MAX_Z_ERROR"
     KEEP_LOSSLESS_LERC = "KEEP_LOSSLESS_LERC"
     BLOCKSIZE = "BLOCKSIZE"
     OVERVIEWS = "OVERVIEWS"
@@ -81,9 +80,7 @@ class OptimizeToCog(EngineAlgorithm):
                                                      [t for _, t in LEVELS], defaultValue=1))
         self.addParameter(QgsProcessingParameterNumber(self.QUALITY, "Quality (JPEG, WebP)", integer_type(),
                                                        80, minValue=1, maxValue=100))
-        self.addParameter(QgsProcessingParameterNumber(
-            self.MAX_Z_ERROR, "LERC max error per pixel (0 = lossless)",
-            double_type(), 0.0, minValue=0.0))
+        self.add_max_error_parameters()
         self.addParameter(advanced(QgsProcessingParameterBoolean(
             self.KEEP_LOSSLESS_LERC,
             "Keep LERC at max error 0 for float rasters (default: written as ZSTD with predictor 3, about half the size)",
@@ -139,13 +136,13 @@ class OptimizeToCog(EngineAlgorithm):
         pixel_size = self.parameterAsDouble(parameters, self.PIXEL_SIZE, context)
         cfg.update(self.clip_cfg(parameters, context, feedback))
         cfg.update(self.band_cfg(parameters, context))
+        cfg.update(self.max_error_cfg(parameters, context))
         cfg.update(
             mode="cog",
             auto_route=codec == "AUTO",
             compression="DEFLATE" if codec == "AUTO" else codec,
             effort=LEVELS[self.parameterAsEnum(parameters, self.LEVEL, context)][0],
             jpeg_quality=self.parameterAsInt(parameters, self.QUALITY, context),
-            max_z_error=self.parameterAsDouble(parameters, self.MAX_Z_ERROR, context),
             keep_lossless_lerc=self.parameterAsBool(parameters, self.KEEP_LOSSLESS_LERC, context),
             blocksize=BLOCKSIZES[self.parameterAsEnum(parameters, self.BLOCKSIZE, context)],
             overviews=self.parameterAsBool(parameters, self.OVERVIEWS, context),

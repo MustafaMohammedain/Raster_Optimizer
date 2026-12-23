@@ -9,6 +9,7 @@ way. The result carries a 95% confidence range.
 
 Runs inside the GDAL engine subprocess (``gdal`` is injected by ``rasteropt.worker``).
 """
+import array
 import itertools
 import math
 import os
@@ -86,18 +87,29 @@ def _describe(ds):
     )
 
 
+def mode_is_cog(cfg):
+    return (cfg.get('mode') or 'cog') == 'cog'
+
+
 def _transformed(ds, cfg, notes):
     """Apply pixel size and clip through an in-memory VRT, like the writer would."""
     src = ds
-    if cfg.get('pixel_size_enabled'):
+    from . import reproject
+    moved = mode_is_cog(cfg) and reproject.wanted(cfg)
+    if cfg.get('pixel_size_enabled') and not moved:
         try:
             ps = float(cfg.get('pixel_size'))
         except (TypeError, ValueError):
             ps = 0.0
         if ps > 0:
+            from . import verify
             from .cog_base import WARP_RESAMPLING_GDAL
             m = str(cfg.get('pixel_resampling') or 'AUTO').upper()
-            alg = WARP_RESAMPLING_GDAL.get(m, 'bilinear')
+            alg = WARP_RESAMPLING_GDAL.get(m)
+            if alg is None:                     # AUTO: the writer's rule (cog._process_one)
+                gt = src.GetGeoTransform()
+                finest = min(math.hypot(gt[1], gt[4]), math.hypot(gt[2], gt[5]))
+                alg = 'near' if _describe(src)['has_ct'] or verify.class_like(src) else 'bilinear' if ps < finest else 'average'
             src = gdal.Warp('', src, format='VRT', xRes=ps, yRes=ps, resampleAlg=alg)
     if cfg.get('clip_enabled') and (cfg.get('clip_path') or '').strip():
         kw = dict(format='VRT', cutlineDSName=cfg['clip_path'].strip(),
@@ -111,9 +123,32 @@ def _transformed(ds, cfg, notes):
             except ValueError:
                 pass
         src = gdal.Warp('', src, **{k: v for k, v in kw.items() if v is not None})
+    if moved:
+        from . import verify
+        plan = reproject.options(src, cfg, classes=verify.class_like(src))
+        src = plan.finish(gdal.Warp('', src, format='VRT', **plan.kw))
+        notes.extend(plan.notes)
     if cfg.get('mask_black'):
         notes.append('Black-border mask not simulated: the estimate treats the border as pixel data.')
     return src
+
+
+def _nodata_would_move(ds, max_z_error):
+    """Would lossy LERC shift NoData pixels of ``ds``? Judged from a coarse read of up to 512 x 512 pixels:
+    there are NoData pixels, and the value is not the lowest one (LERC stores the lowest exactly).
+    Values too far apart for LERC's integers, such as 3.4e38, are stored as they are."""
+    w, h = ds.RasterXSize, ds.RasterYSize
+    for i in range(1, ds.RasterCount + 1):
+        b = ds.GetRasterBand(i)
+        nodata = b.GetNoDataValue()
+        if nodata is None or nodata != nodata:
+            continue
+        values = array.array('d', b.ReadRaster(0, 0, w, h, min(w, 512), min(h, 512), buf_type=gdal.GDT_Float64))
+        near = 1e-6 * max(1.0, abs(nodata))
+        real = [v for v in values if abs(v - nodata) > near and v == v]
+        if real and len(real) < len(values) and min(real) < nodata < min(real) + 2.0 * max_z_error * 2 ** 30:
+            return True
+    return False
 
 
 def _positions(ntx, nty, n_side):
@@ -239,11 +274,18 @@ def _estimate_raster(path, cfg):
     if ds0 is None or ds0.RasterCount <= 0:
         raise EstimateError('Cannot open raster')
     notes = []
-    ds = _transformed(ds0, cfg, notes)
+    from . import prepare, verify
+    # the user's 4th-band choice comes first, as in the writer
+    try:
+        ready, prepared = prepare.apply(ds0, cfg)
+    except prepare.PrepareError as exc:
+        raise EstimateError(str(exc))
+    notes.extend(prepared)
+    ds4, _note, _retagged = verify.apply_fourth_band(ready, cfg.get('fourth_band'))
+    ds = _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
-    from . import verify
-    from .common import AUTO_LOSSY_MAX_Z_ERROR, LERC_FAMILY, auto_overview_resampling, lossless_lerc_swap, route_codec
+    from .common import LERC_FAMILY, lerc_refusal, auto_overview_resampling, lossless_lerc_swap, max_error_setting, route_codec
 
     drv = gdal.GetDriverByName('GTiff')
     drv_opts = (drv.GetMetadataItem('DMD_CREATIONOPTIONLIST') or '') if drv else ''
@@ -254,26 +296,32 @@ def _estimate_raster(path, cfg):
                            zstd_ok='ZSTD' in drv_opts,
                            lossless_only=str(cfg.get('quality_mode') or '').lower() == 'lossless',
                            lossy=str(cfg.get('quality_mode') or '').lower() == 'lossy')
-    swap = lossless_lerc_swap(comp, cfg.get('max_z_error'), dtype, zstd_ok='ZSTD' in drv_opts,
+    mze = verify.lerc_limit(ds4, *max_error_setting(cfg), auto=bool(cfg.get('auto_route')))[0] if comp in LERC_FAMILY else 0.0
+    swap = lossless_lerc_swap(comp, mze, dtype, zstd_ok='ZSTD' in drv_opts,
                               keep_lerc=bool(cfg.get('keep_lossless_lerc')))
     if swap:
         notes.append('{} with max error 0 is written as {} (float data)'.format(comp, swap))
         comp = swap
-    bs = int(cfg.get('blocksize') or 512)
+    if lerc_refusal(comp, dtype, info['nbits']):
+        raise EstimateError(lerc_refusal(comp, dtype, info['nbits']))
+    if comp in LERC_FAMILY and mze > 0 and _nodata_would_move(ds, mze):
+        # the writers find this after writing, and then write the raster lossless (verify.nodata_changed)
+        comp, mze = ('ZSTD' if 'ZSTD' in drv_opts else 'DEFLATE'), 0.0
+        notes.append('Written lossless ({}): lossy LERC would move the NoData value, which is not below the '
+                     'data.'.format(comp))
+    bs = 256 if cfg.get('web_tiles') and mode_is_cog(cfg) else int(cfg.get('blocksize') or 512)
     jq = int(cfg.get('jpeg_quality') or (75 if mode == 'cog' else 85))
-    try:
-        mze = max(0.0, float(cfg.get('max_z_error') or 0))
-    except (TypeError, ValueError):
-        mze = 0.0
-    if cfg.get('auto_route') and comp in LERC_FAMILY and mze <= 0:
-        mze = AUTO_LOSSY_MAX_Z_ERROR
     if comp == 'JPEG' and (dtype != 'Byte' or info['has_ct'] or info['nbits'] == 1 or nb not in (1, 3, 4)):
         raise EstimateError('Incompatible with JPEG ({}, {} band(s))'.format(dtype, nb))
     if comp == 'WEBP' and (dtype != 'Byte' or info['has_ct'] or nb not in (3, 4)
                            or (nb == 4 and not info['alpha_last'])):
         raise EstimateError('Incompatible with WebP ({}, {} band(s))'.format(dtype, nb))
 
-    alpha = info['alpha_last'] and not verify.alpha_looks_like_data(ds)
+    # As the writers do: a last band marked alpha becomes the mask. Auto-route has already kept JPEG
+    # away from an alpha band that holds data; a codec picked by hand uses it as marked.
+    alpha = info['alpha_last']
+    if (cfg.get('nodata_mask') or cfg.get('to_8bit')) and comp in ('JPEG', 'WEBP') and not alpha:
+        ds, _note = verify.nodata_as_mask(ds)
     if mode == 'cog':
         level = effort_level(comp, str(cfg.get('effort') or 'balanced'))
         pred = cog_predictor(comp, dtype, has_color_table=info['has_ct'], nbits=info['nbits'])
@@ -292,7 +340,8 @@ def _estimate_raster(path, cfg):
         overviews = bool(cfg.get('overviews', False))
     rs = str(cfg.get('resampling') or 'AUTO').upper()
     if rs == 'AUTO':
-        rs = auto_overview_resampling(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'])
+        rs = auto_overview_resampling(dtype, nb, has_color_table=info['has_ct'], nbits=info['nbits'],
+                                      class_like=info['nbits'] != 1 and verify.class_like(ds4))
     resample = {'AVERAGE': 'average', 'NEAREST': 'nearest', 'BILINEAR': 'bilinear',
                 'CUBIC': 'cubic', 'LANCZOS': 'lanczos'}.get(rs, 'average')
 
@@ -418,6 +467,7 @@ def _estimate_raster(path, cfg):
     half = var_half * (1 + (ovr_bytes / full if full else 0))
     return dict(
         path=path, file=os.path.basename(path), codec=comp, est_bytes=int(round(est)),
+        max_z_error=mze if comp in LERC_FAMILY else None,
         low_bytes=int(round(max(0, est - half))), high_bytes=int(round(est + half)),
         rel_range=round(half / est, 4) if est else 0.0, samples=len(samples), tiles=ntiles,
         exact=exact, full_bytes=int(round(full)), overview_bytes=int(round(ovr_bytes)),
@@ -454,9 +504,10 @@ def estimate_output(cfg):
     if sfx is None:
         sfx = '_COG' if mode == 'cog' else '_compressed'
     filt = cfg.get('folder_filter') or '*.tif;*.tiff;*.img;*.asc;*.jp2;*.vrt'
+    own = []
     paths = gather_inputs([p for p in (cfg.get('input_files') or []) if p and os.path.isfile(p)],
                           cfg.get('input_folders') or [], filt, bool(cfg.get('recursive')),
-                          exclude_suffix=sfx)
+                          exclude_suffix=sfx, excluded=own)
     if not paths:
         raise EstimateError('Add at least one raster file or folder to estimate the output size.')
     rows, total = [], 0
@@ -468,5 +519,17 @@ def estimate_output(cfg):
         except Exception as exc:
             r = dict(path=p, file=os.path.basename(p), status='err', error=str(exc))
         rows.append(r)
+    if cfg.get('plan_outputs'):             # --dry-run: also the output names, as the writers choose them
+        from .compress import RasterCompressor, plan_outputs
+        outs, skipped, errors = plan_outputs(
+            paths, cfg.get('output_folder') or '', suffix=sfx, if_exists=cfg.get('if_exists') or 'rename',
+            same_folder=bool(cfg.get('same_folder')), valid_fn=RasterCompressor._output_valid,
+            protected_paths=own)
+        for i, r in enumerate(rows):
+            r['output'] = outs[i]
+            if i in errors:
+                r.update(status='err', error=errors[i])
+            elif i in skipped:
+                r['skip'] = True
     return dict(ok=True, count=len(rows), total_est_bytes=total, files=rows,
                 seconds=round(time.time() - t0, 2))

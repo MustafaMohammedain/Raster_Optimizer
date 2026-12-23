@@ -19,9 +19,13 @@ Protocol lines written by a worker on stdout (one per line)::
 """
 import ctypes
 import fnmatch
+import itertools
 import json
 import logging
+import math
+import operator
 import os
+import re
 import sys
 import time
 
@@ -70,7 +74,17 @@ def fmt_time(seconds):
     return "{}h {:02d}m {:02d}s".format(h, m, rem)
 
 
+_virtual_sizes = {}
+
+
+def set_virtual_size(path, n_bytes):
+    """The size to report for a VRT that stands for other files (a mosaic, a tile of a split raster)."""
+    _virtual_sizes[path_key(path)] = int(n_bytes)
+
+
 def file_size_bytes(path):
+    if _virtual_sizes and path and path_key(path) in _virtual_sizes:
+        return _virtual_sizes[path_key(path)]
     try:
         return os.path.getsize(path)
     except (OSError, TypeError, ValueError):
@@ -121,7 +135,11 @@ def compute_savings(original_bytes, final_bytes):
 
 
 # ── auto-route ────────────────────────────────────────────────────────────────
-AUTO_LOSSY_MAX_Z_ERROR = 0.01      # Auto-route with Lossy: float rasters get LERC within 1 cm (1 unit / 100)
+AUTO_LOSSY_MAX_Z_ERROR = (1.0, "cm")     # Auto-route with Lossy: float rasters get LERC within 1 cm
+# ... unless the raster names no height unit and its values span less than 2.5 (reflectance, NDVI,
+# coherence). There 0.01 is a real change: on a Landsat reflectance scene the mean error was 2.2% at
+# 0.01 and 0.02% at 0.0001, and 0.0001 still took 41% of the lossless size.
+AUTO_SMALL_SPAN, AUTO_SMALL_MAX_Z_ERROR = 2.5, 0.0001
 
 
 def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha_last=False, zstd_ok=True,
@@ -136,7 +154,7 @@ def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha
     if has_color_table or nbits == 1:
         return "DEFLATE"
     if dtype_name in ("Float16", "Float32", "Float64"):
-        if lossy and not lossless_only:
+        if lossy and not lossless_only and dtype_name != "Float16":       # LERC has no Float16
             return "LERC_DEFLATE"
         return "ZSTD" if zstd_ok else "DEFLATE"
     if not lossless_only and dtype_name == "Byte" and (band_count == 3 or (band_count == 4 and alpha_last)):
@@ -144,8 +162,88 @@ def route_codec(dtype_name, band_count, has_color_table=False, nbits=None, alpha
     return "ZSTD" if zstd_ok else "DEFLATE"
 
 
+# ── height units ──────────────────────────────────────────────────────────────
+# Metres in one unit, for the names GDAL gives a band's unit type or a vertical CRS unit.
+FILE_UNITS = "file"             # a max error typed in the raster's own numbers
+_UNITS = {}
+for _metres, _names in (
+        (1.0, ("m", "metre", "meter", "metres", "meters")),
+        (0.01, ("cm", "centimetre", "centimeter", "centimetres", "centimeters")),
+        (0.001, ("mm", "millimetre", "millimeter", "millimetres", "millimeters")),
+        (1000.0, ("km", "kilometre", "kilometer", "kilometres", "kilometers")),
+        (0.3048, ("ft", "foot", "feet", "international foot", "international feet", "foot (international)")),
+        (1200.0 / 3937.0, ("us survey foot", "us survey feet", "u.s. survey foot", "u.s. survey feet", "us foot",
+                           "us feet", "survey foot", "survey feet", "ftus", "usft", "us-ft", "us_ft", "foot_us"))):
+    _UNITS.update((_name, _metres) for _name in _names)
+
+
+def metres_per_unit(name):
+    """Metres in one ``name`` ("US survey foot", "ft", "cm" ...), or None when it is not a length we know."""
+    return _UNITS.get(" ".join(str(name or "").split()).lower())
+
+
+def parse_max_error(text):
+    """``"1cm"`` / ``"0.05 ft"`` / ``0.01`` -> (number, unit). Without a unit: ``FILE_UNITS``, the raster's
+    own numbers. Raises ValueError for anything else, a negative or an infinite number."""
+    s = str(0 if text is None else text).strip()
+    m = re.match(r"^([0-9.]+(?:[eE][+-]?[0-9]+)?)\s*([^0-9].*)?$", s) if s else None
+    unit = (m.group(2) or "").strip() if m else ""
+    if s and (m is None or (unit and metres_per_unit(unit) is None)):
+        raise ValueError("a max error is a number of 0 or more, with an optional unit (m, cm, mm, ft, ftUS)")
+    value = float(m.group(1)) if m else 0.0
+    if not math.isfinite(value):
+        raise ValueError("the max error is not a finite number")
+    return value, unit or FILE_UNITS
+
+
+def error_in_raster(value, unit, raster_unit, scale=None):
+    """A max error given in ``unit``, in the numbers the raster stores.
+
+    ``raster_unit`` is the band's height unit; when it is unknown, metres are assumed. That is the safe
+    side: if the heights are really in feet or centimetres, the error is smaller than asked. ``scale``
+    is the band's scale factor (stored number x scale = height)."""
+    metres = None if str(unit or FILE_UNITS).lower() == FILE_UNITS else metres_per_unit(unit)
+    if metres is None:
+        return float(value)
+    limit = float(value) * metres / (metres_per_unit(raster_unit) or 1.0)
+    return limit / abs(scale) if scale else limit
+
+
+def max_error_text(value, unit):
+    """"1 cm", or "0.01 (in the raster's units)"."""
+    return ("{:g} (in the raster's units)".format(value) if str(unit or FILE_UNITS).lower() == FILE_UNITS
+            else "{:g} {}".format(value, unit))
+
+
+def max_error_setting(cfg):
+    """(number, unit) of the LERC max error a job asks for: ``max_z_error`` with ``max_z_error_unit``
+    ("file", or a length unit such as "cm"). Auto-route with Lossy and no error of its own: 1 cm."""
+    try:
+        value, unit = parse_max_error(cfg.get("max_z_error"))
+    except ValueError:
+        value, unit = 0.0, FILE_UNITS
+    if unit == FILE_UNITS:
+        asked = str(cfg.get("max_z_error_unit") or FILE_UNITS).strip()
+        unit = asked if metres_per_unit(asked) is not None else FILE_UNITS
+    if value <= 0 and cfg.get("auto_route") and str(cfg.get("quality_mode") or "").lower() == "lossy":
+        return AUTO_LOSSY_MAX_Z_ERROR
+    return value, unit
+
+
 LERC_FAMILY = ("LERC", "LERC_DEFLATE", "LERC_ZSTD")
 FLOAT_TYPES = ("Float16", "Float32", "Float64")
+# What LERC can store. For any other type GDAL (3.8 and 3.13) prints an error, writes a file of zeros and
+# still returns a dataset, so the engines must refuse before writing.
+LERC_DTYPES = ("Byte", "Int8", "UInt16", "Int16", "UInt32", "Int32", "Float32", "Float64")
+
+
+def lerc_refusal(codec, dtype_name, nbits=None):
+    """Why ``codec`` cannot hold a raster of this data type and NBITS, or None."""
+    packed = nbits is not None and nbits not in (8, 16, 32, 64)         # 1-bit masks, 12-bit sensor data
+    if str(codec).upper() not in LERC_FAMILY or (dtype_name in LERC_DTYPES and not packed):
+        return None
+    return "LERC cannot store {} data (only full 8 to 32-bit integers, Float32 and Float64). Use ZSTD or DEFLATE.".format(
+        "{}-bit".format(nbits) if packed else "complex" if str(dtype_name).startswith("C") else dtype_name)
 
 
 def lossless_lerc_swap(compress, max_z_error, dtype_name, zstd_ok=True, keep_lerc=False):
@@ -166,14 +264,39 @@ def lossless_lerc_swap(compress, max_z_error, dtype_name, zstd_ok=True, keep_ler
     return "ZSTD" if zstd_ok else "DEFLATE"
 
 
-def auto_overview_resampling(dtype_name, band_count, has_color_table=False, nbits=None):
-    """Overview resampling for AUTO: NEAREST keeps palette / 1-bit classes; LANCZOS for 8-bit RGB(A)
-    photos; AVERAGE for everything else (elevation, multispectral, scientific data).
+CLASS_DTYPES = {"Byte": "B", "Int8": "b", "UInt16": "H", "Int16": "h", "UInt32": "I", "Int32": "i"}
+CLASS_MAX_VALUES = 50           # CORINE Land Cover, a detailed legend, has 44 classes
+CLASS_MAX_CHANGES = 0.45        # share of side-by-side pixels that differ
+
+
+def looks_like_classes(windows):
+    """Is a single integer band a class map (land cover, water mask) without a palette?
+
+    ``windows`` yields rows of pixels (``bytes`` or ``array``) sampled over the raster. A class map
+    has few distinct values, in patches. Measured on 1-band rasters: land cover, water and raw
+    (speckled) k-means classifications had 2-12 values and 0-42% of neighbours that differ; images had
+    229-256 values, and one squeezed to 31 grey levels 54%. An integer DEM of very flat ground (under
+    50 steps) also passes; its overviews then hold real pixels instead of averages (error 0.26 instead
+    of 0.18 m on an 11 m range), while averaging a class map writes codes that do not exist."""
+    values, pairs, changed = set(), 0, 0
+    for row in windows:
+        values.update(row)
+        if len(values) > CLASS_MAX_VALUES:
+            return False                # images and most DEMs stop here, in the first rows
+        pairs += len(row) - 1
+        changed += sum(map(operator.ne, row, itertools.islice(row, 1, None)))
+    return bool(values) and changed <= CLASS_MAX_CHANGES * max(1, pairs)
+
+
+def auto_overview_resampling(dtype_name, band_count, has_color_table=False, nbits=None, class_like=False):
+    """Overview resampling for AUTO: NEAREST keeps palette / 1-bit classes, and those of a class map
+    without a palette (``class_like``, see ``looks_like_classes``); LANCZOS for 8-bit RGB(A) photos;
+    AVERAGE for everything else (elevation, multispectral, scientific data).
 
     Measured on a 5 cm drone ortho (JPEG q80 COG): against AVERAGE, LANCZOS levels were 15-16%
     sharper (mean edge strength) with the same brightness and colour, +1.7% contrast, +1.6% size
     and about 40% longer to build; NEAREST was sharper still but grainy (shimmer / moire)."""
-    if has_color_table or nbits == 1:
+    if has_color_table or nbits == 1 or class_like:
         return "NEAREST"
     if dtype_name == "Byte" and band_count in (3, 4):
         return "LANCZOS"
@@ -430,6 +553,7 @@ class PipeFeedback:
         self._stage = None
         self._pipe_ok = True
         self.failed = 0                 # file rows whose status is an error
+        self.on_result = None           # called with each result row before it is sent
         self._log = self._open(log_file)
         self._stream = self._open(stream_file)
 
@@ -494,6 +618,8 @@ class PipeFeedback:
     def file_result(self, result):
         if isinstance(result, dict) and "status" in result and result.get("status") not in self.OK_STATUSES:
             self.failed += 1
+        if self.on_result is not None:
+            self.on_result(result)
         self._emit("R|" + json.dumps(result, default=str))
 
     def done(self, ok, count, skipped=0):
