@@ -31,6 +31,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 ### Fixed
 - **No dark dotted edge in the overviews of JPEG files with transparency.** From the second level on, about 12 % of the
   pixels along the edge were almost black (GDAL 3.13, in 1.3.0 and before). The full-size image was always right.
+- **"Non-square pixels" goes by the size on the ground.** An ortho in degrees with square pixels always got this warning,
+  because one degree east is shorter than one degree north.
 - **A new version no longer runs the engine of an older copy.** When the saved GDAL was the Python inside another
   Raster Optimizer folder, its engine was used as well.
 - **"No GDAL engine selected" no longer stays under the clip layer** when the app starts with a saved clip and GDAL is
