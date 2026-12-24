@@ -49,7 +49,7 @@ def _spread(rects, step, count):
 def measure(cutter, rects, size, step, blocksize, options, as_mask, colors, overviews=True, sparse=False, clip_px=0,
             zstd=True, threads=None):
     """``rects``: [((x0, y0, x1, y1), on the clip line)] in pixels of the source; ``size``: of the output. Returns the bytes
-    of the COG (with the 95 % range) and of the temporary files."""
+    of the COG (with the 95 % range), of the temporary files, and of the full-size tiles that cog_parts.Ready may keep."""
     width, height = size
     image_px = sum((r[2] - r[0]) * (r[3] - r[1]) for r, _flag in rects)
     encoder = cog_parts._Encoder(cutter.bands, cutter.dtype, as_mask, colors, options)
@@ -91,7 +91,7 @@ def measure(cutter, rects, size, step, blocksize, options, as_mask, colors, over
     error = 1.96 * spread / math.sqrt(len(got)) * image_px * 1.33 if got else 0.0
     total = image + blanks + table
     return dict(bytes=int(total), low=int(max(blanks, total - error)), high=int(total + error), image_px=image_px, tiles=tiles,
-                empty_tiles=int(empty), empty_bytes=int(blanks), samples=len(got),
+                empty_tiles=int(empty), empty_bytes=int(blanks), samples=len(got), ready_bytes=int(full * image_px),
                 temp_bytes=int(clip_px * packed + (packed_half * image_px / 3.0 if overviews else 0)))
 
 

@@ -18,6 +18,7 @@ import struct
 import threading
 import uuid
 import xml.etree.ElementTree as ET
+from array import array
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
@@ -140,6 +141,91 @@ class _Encoder:
             gdal.Unlink(path)
 
 
+class Ready:
+    """The finished tiles of the full size, kept in the file ``path`` until the COG is written.
+
+    The overviews and the full size are made of the same pixels. Read for each of them, a source on a network drive goes
+    through the network twice: 62 s instead of 42 s in a test at 30 MB/s. So the squares are encoded from what
+    pyramid.build() has just read for the first level, and write() only puts them in place. A square that is not here
+    (nothing obliges take() to succeed) is encoded there as before, from the source."""
+
+    def __init__(self, path, xml, bands, dtype_name, as_mask, rects, blocksize, options):
+        full = gdal.Open(xml)
+        self.size = full.RasterXSize, full.RasterYSize
+        colors = [full.GetRasterBand(i).GetColorInterpretation() for i in range(1, bands + 1)]
+        self.path, self.side, self.problem = path, max(SIDE, blocksize), None
+        self.squares, self.index, self.end = _squares(rects, self.side), {}, 0
+        self.encoder = _Encoder(bands, gdal.GetDataTypeByName(dtype_name), as_mask, colors, options)
+        self.fits = xml, as_mask, blocksize, self.encoder.options
+        self.lock, self.file = threading.Lock(), open(path, 'wb', buffering=4 << 20)
+
+    def take(self, mem, left, top, window):
+        """Encode the squares under a window of the first level; ``mem`` holds their pixels from (left, top) on."""
+        per, side = 2 * pyramid.WINDOW // self.side, self.side
+        for spot in [(window[0] * per + i, window[1] * per + j) for j in range(per) for i in range(per)]:
+            x, y = spot[0] * side, spot[1] * side
+            w, h = min(side, self.size[0] - x), min(side, self.size[1] - y)
+            if (self.problem or spot not in self.squares or w <= 0 or h <= 0 or x < left or y < top or
+                    x + w > left + mem.RasterXSize or y + h > top + mem.RasterYSize):
+                continue
+            try:
+                tiles = _tiles(self.encoder.encode(mem, x - left, y - top, w, h))
+                sizes = array('Q', [size for _piece, spots in tiles for size in spots[1::2]])
+                with self.lock:
+                    if not self.problem:
+                        self.file.write(b''.join(piece for piece, _spots in tiles))
+                        self.index[spot] = self.end, len(sizes) // len(tiles), sizes
+                        self.end += sum(sizes) + 8 * len(sizes)
+            except Exception as exc:                                    # e.g. the drive is full: go on without
+                self.problem = str(exc) or type(exc).__name__
+
+    def done(self):
+        """No more tiles are coming. No file stays open, so that it can be deleted at any time."""
+        self.encoder.close()
+        try:
+            self.file.close()
+        except OSError as exc:
+            self.problem = str(exc)
+        if self.problem:
+            self.index.clear()
+            self.remove()
+
+    def open(self):
+        self.file = open(self.path, 'rb', buffering=0)
+
+    def get(self, spot):
+        """The tiles of a square as _tiles() returned them."""
+        start, layers, sizes = self.index[spot]
+        with self.lock:
+            self.file.seek(start)
+            data = self.file.read(sum(sizes) + 8 * len(sizes))
+        if len(data) != sum(sizes) + 8 * len(sizes):
+            raise OSError('the tiles kept aside cannot be read back')
+        out, at = [], 0
+        for i in range(0, len(sizes), layers):
+            begin, spots = at, []
+            for size in sizes[i:i + layers]:
+                if struct.unpack_from('<I', data, at)[0] != size:       # each tile starts with its size
+                    raise OSError('the tiles kept aside cannot be read back')
+                spots += [at - begin + 4, size]
+                at += size + 8
+            out.append((data[begin:at], spots))
+        return out
+
+    def remove(self):
+        self.file.close()
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+
+def _squares(rects, side):
+    """The squares of the full size that ``rects`` touch."""
+    return {(x, y) for x0, y0, x1, y1 in rects for y in range(y0 // side, -(-y1 // side))
+            for x in range(x0 // side, -(-x1 // side))}
+
+
 def _in_order(pool, work, items, ahead, cancelled):
     """Results of ``work(item)`` in the order of ``items``, ``ahead`` of them started early."""
     items, waiting = iter(items), deque()
@@ -243,9 +329,10 @@ class _Layout:
 
 
 def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, options, threads=None, sparse=False,
-          cancelled=lambda: False, progress=lambda part: None):
+          cancelled=lambda: False, progress=lambda part: None, ready=None):
     """Write the VRT ``xml`` (full size, alpha band last) with its levels ``files`` to the COG ``path``. ``rects``:
-    the parts of it that hold image. Returns facts for the log, or None after a cancel."""
+    the parts of it that hold image, ``ready``: its tiles that are already there (Ready). Returns facts for the log, or
+    None after a cancel."""
     try:
         import numpy as np
     except ImportError:
@@ -273,24 +360,27 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
     tables = lambda data: [bytes(data[t[347][3]:t[347][3] + t[347][2]]) for _at, t in _directories(data) if 347 in t]
     if set(tables(template)) != set(tables(small)) or len(blank_spots) != (4 if layout.masked else 2):
         raise NotPossible('the parts do not fit together')              # e.g. other JPEG tables
+    if ready and ready.fits != (xml, as_mask, blocksize, encoder.options):
+        ready = None
+    have = ready.index if ready else {}
 
     # ── which squares hold image, for every size ──
-    squares = [set() for _ in sizes]
-    for x0, y0, x1, y1 in rects:
-        squares[0].update((x, y) for y in range(y0 // side, -(-y1 // side)) for x in range(x0 // side, -(-x1 // side)))
+    squares = [_squares(rects, side)] + [set() for _ in sizes[1:]]
     windows = pyramid._windows(rects, pyramid.WINDOW)
     for k in range(1, len(sizes)):
         ratio = side // pyramid.WINDOW
         squares[k] = {(x // ratio, y // ratio) for x, y in windows
                       if x * pyramid.WINDOW < sizes[k][0] and y * pyramid.WINDOW < sizes[k][1]}
         windows = {(x // 2, y // 2) for x, y in windows}
-    total, done, kept = sum(len(s) for s in squares), 0, 0
+    total, done, kept, used = sum(len(s) for s in squares), 0, 0, []
     run = blank * 256
 
     with open(path, 'wb', buffering=8 << 20) as out, ThreadPoolExecutor(threads) as pool:
         out.write(layout.head)
         out.write(bytes(layout.start - len(layout.head)))
         at = layout.start
+        if have:
+            ready.open()
         try:
             for k in reversed(range(len(sizes))):                       # the smallest size comes first
                 (w, h), (across, down) = sizes[k], layout.grid[k]
@@ -308,7 +398,7 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
                         out.write(blank * ((b - a) % 256))
                         at += (b - a) * len(blank)
 
-                def rows(y, ready):
+                def rows(y, found):
                     """The rows of tiles of one row of squares, in the order of the file."""
                     nonlocal at, kept
                     for r in range(per):
@@ -316,7 +406,7 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
                         if row >= down:
                             return
                         col = 0
-                        for x, tiles, n in ready:
+                        for x, tiles, n in found:
                             fill(row, col, x * per)
                             for c in range(n):
                                 piece, numbers = tiles[r * n + c]
@@ -331,30 +421,40 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
                         fill(row, col, across)
 
                 def encode(spot, k=k, w=w, h=h):
+                    if k == 0 and spot in have:
+                        try:
+                            tiles = ready.get(spot)
+                            used.append(spot)
+                            return tiles
+                        except (OSError, struct.error):                 # then from the source
+                            pass
                     x, y = spot[0] * side, spot[1] * side
                     return _tiles(encoder.square(sources[k], x, y, min(side, w - x), min(side, h - y)))
 
-                line, ready = 0, []
+                line, found = 0, []
                 todo = sorted(squares[k], key=lambda s: (s[1], s[0]))
                 for (x, y), tiles in _in_order(pool, encode, todo, threads * 3, cancelled):
                     if cancelled():
                         continue
                     while line < y:
-                        rows(line, ready)
-                        line, ready = line + 1, []
-                    ready.append((x, tiles, min(per, across - x * per)))
+                        rows(line, found)
+                        line, found = line + 1, []
+                    found.append((x, tiles, min(per, across - x * per)))
                     done += 1
                     progress(done / float(max(1, total)))
                 if cancelled():
                     return None
                 while line * per < down:
-                    rows(line, ready)
-                    line, ready = line + 1, []
+                    rows(line, found)
+                    line, found = line + 1, []
                 here = out.tell()
                 for i, masked in enumerate((0, MASK) if layout.masked else (0,)):
                     layout.save(out, k, masked, spots[:, :, 2 * i].ravel(), spots[:, :, 2 * i + 1].ravel())
                 out.seek(here)
         finally:
             encoder.close()
+            if have:
+                ready.file.close()
     tiles = sum(a * b for a, b in layout.grid)
-    return dict(tiles=tiles, encoded=kept, blank=len(blank), empty=tiles - kept)
+    return dict(tiles=tiles, encoded=kept, blank=len(blank), empty=tiles - kept, squares=len(squares[0]),
+                again=len(squares[0]) - len(used) if have else 0)

@@ -7,7 +7,7 @@ import tempfile
 import time
 
 from . import cog_parts, image_clip, parts_size, pyramid
-from .cog_base import COGError
+from .cog_base import COGError, LOSSY
 from .common import TEMP_MARKERS, drive_kind, file_size_bytes
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
@@ -140,7 +140,7 @@ class HelperMixin:
         except OSError:
             pass
 
-    def _check_space(self, src_ds, parts, options, compress, blocksize, sparse, work_folder, output_folder, feedback):
+    def _check_space(self, src_ds, parts, options, compress, blocksize, sparse, input_path, work_folder, output_folder, feedback):
         """Measure what a very large image will take before its long steps start, and stop when it cannot fit."""
         n = src_ds.RasterCount
         cutter = image_clip.Cutter(src_ds, None)
@@ -155,8 +155,8 @@ class HelperMixin:
             cutter.close()
         gb = lambda n: '{:.1f} GB'.format(n / 1024.0 ** 3) if n >= 1024 ** 3 else '{:.0f} MB'.format(n / 1024.0 ** 2)
         free = self._free_disk_mb(output_folder)
-        same = os.path.normcase(os.path.splitdrive(os.path.abspath(work_folder))[0]) == os.path.normcase(
-            os.path.splitdrive(os.path.abspath(output_folder))[0])
+        drive = lambda path: os.path.normcase(os.path.splitdrive(os.path.abspath(path))[0])
+        same = drive(work_folder) == drive(output_folder)
         feedback.pushInfo('  Space     : the output takes about {} ({} of it empty tiles), its overviews need about {} for a while{}'.format(
             gb(got['bytes']), gb(got['empty_bytes']), gb(got['temp_bytes']), '' if free is None else '; {} free'.format(gb(free * 1048576.0))))
         for folder, need in ([(output_folder, got['bytes'] + got['temp_bytes'])] if same else
@@ -171,6 +171,17 @@ class HelperMixin:
                     'to leave them out, if only GDAL-based programs such as QGIS will read the file.'.format(gb(got['empty_bytes']))))
             if free * 1048576.0 < need * 1.15:
                 feedback.pushInfo('  WARNING: this may not fit: about {} needed in {}, {} free'.format(gb(need), folder, gb(free * 1048576.0)))
+        # The finished tiles can wait in the temporary folder, so that the source is read once (cog_parts.Ready). Not
+        # through the network, and not where the source is on the same drive and writing and reading them takes longer.
+        if os.environ.get('RASTEROPT_COG_PARTS', '1') == '0' or blocksize > 2 * pyramid.WINDOW or drive_kind(work_folder) == 'network' or (
+                drive(work_folder) == drive(input_path) and compress not in LOSSY
+                and 2 * got['ready_bytes'] > file_size_bytes(input_path)):
+            return
+        free, need = self._free_disk_mb(work_folder), got['temp_bytes'] + (got['bytes'] if same else 0) + got['ready_bytes']
+        parts['once'] = free is not None and free * 1048576.0 >= need * 1.15
+        feedback.pushInfo('  Reading   : ' + (
+            'once, the finished tiles (about {}) wait in the temporary folder'.format(gb(got['ready_bytes'])) if parts['once'] else
+            'twice, for the overviews and for the full size ({} of free space would make it once)'.format(gb(need * 1.15))))
 
     def _write_parts(self, path, parts, options, sparse, feedback):
         """Write the COG with cog_parts.py. False when the COG driver has to do it."""
@@ -186,13 +197,18 @@ class HelperMixin:
             feedback.pushInfo('  Tiles     : written by GDAL ({})'.format(exc))
             self._remove_all([path], None)
             return False
+        finally:
+            if parts['written'].get('ready'):
+                parts['written']['ready'].remove()
         if facts:
-            feedback.pushInfo('  Tiles     : {:,} encoded, {:,} empty ones {}'.format(
+            feedback.pushInfo('  Tiles     : {:,} with image, {:,} empty ones {}'.format(
                 facts['encoded'], facts['empty'], 'left out' if sparse else
                 'copied ({:,.0f} MB in all)'.format(facts['empty'] * facts['blank'] / 1048576.0)))
+            if facts['again']:
+                feedback.pushInfo('  Reading   : {:,} of {:,} squares read again'.format(facts['again'], facts['squares']))
         return True
 
-    def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback):
+    def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback, options):
         """Build the overviews with pyramid.py. Returns the dataset to write, or None to let the COG driver do it."""
         threads = 1 if str(thread_val) == '1' else os.cpu_count() or 1
         threads = max(1, min(threads, 64, int((getattr(self, '_avail_mb', None) or 4096) // 400)))
@@ -202,28 +218,37 @@ class HelperMixin:
         w, h, n = src_ds.RasterXSize, src_ds.RasterYSize, src_ds.RasterCount
         sizes = pyramid.level_sizes(w, h, blocksize)
         files = ['{}{}.tif'.format(prefix, i + 1) for i in range(len(sizes))]
-        self._tl.tmps += files
-        cleanup += files
-        dtype = src_ds.GetRasterBand(1).DataType
+        self._tl.tmps += files + [prefix + '.tiles']
+        cleanup += files + [prefix + '.tiles']
+        dtype, ready = src_ds.GetRasterBand(1).DataType, None
         try:
             xml = src_ds.GetMetadata('xml:VRT')[0]
+            if parts.get('once'):
+                ready = cog_parts.Ready(prefix + '.tiles', xml, n, gdal.GetDataTypeName(dtype), compress == 'JPEG', parts['rects'],
+                                        blocksize, options)
             made = pyramid.build(xml, w, h, n, dtype, parts['rects'], blocksize, resampling, prefix, threads=threads,
                                  zstd=self._zstd_available(), on_off=compress == 'JPEG', cancelled=feedback.isCanceled,
-                                 progress=lambda part: self._progress_cb(part, '', feedback))
+                                 progress=lambda part: self._progress_cb(part, '', feedback), seen=ready and ready.take)
             if made is None:
                 raise COGError('Cancelled by user while building overviews.')
             view, _helpers = pyramid.attach(xml, made, sizes, n, gdal.GetDataTypeName(dtype), compress == 'JPEG',
                                             '/vsimem/' + os.path.basename(prefix))
             out = gdal.Open(view)
             parts['written'] = dict(xml=xml, files=made, bands=n, dtype_name=gdal.GetDataTypeName(dtype),
-                                    as_mask=compress == 'JPEG', rects=parts['rects'], blocksize=blocksize, threads=threads)
+                                    as_mask=compress == 'JPEG', rects=parts['rects'], blocksize=blocksize, threads=threads, ready=ready)
         except COGError:
             raise
         except Exception as exc:
             feedback.pushInfo('  Pyramid   : left to GDAL ({})'.format(exc))
             return None
-        feedback.pushInfo('  Pyramid   : {} levels, only where there is image, {} windows at a time, {:.0f} MB temporary'.format(
-            len(made), threads, sum(self._file_mb(f) for f in made)))
+        finally:
+            if ready:
+                ready.done()
+        if ready and ready.problem:
+            feedback.pushInfo('  Reading   : the finished tiles could not be kept ({}), so the source is read again'.format(ready.problem))
+        feedback.pushInfo('  Pyramid   : {} levels, only where there is image, {} windows at a time, {:.0f} MB temporary{}'.format(
+            len(made), threads, sum(self._file_mb(f) for f in made),
+            ' and {:.0f} MB of finished tiles'.format(ready.end / 1048576.0) if ready and not ready.problem else ''))
         return out
 
     @staticmethod

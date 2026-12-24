@@ -110,6 +110,70 @@ for source, clip in (('rgba.tif', 'two.gpkg'), ('deg.tif', None)):
         print(json.dumps(dict(source=source, codec=codec, same=open(a, 'rb').read() == open(b, 'rb').read(), empty=got['empty'])))
 """
 
+READ_ONCE = r"""
+import sys, json, os
+import numpy as np
+from osgeo import gdal
+gdal.UseExceptions()
+from rasteropt import cog_parts, image_clip, pyramid
+cog_parts.gdal = image_clip.gdal = pyramid.gdal = gdal
+folder, have = sys.argv[1], gdal.GetDriverByName('COG').GetMetadataItem('DMD_CREATIONOPTIONLIST')
+w, h = 8193, 2101                                               # a last square of one pixel, under no window of level 1
+yy, xx = np.mgrid[:h, :w]
+seen = (xx * .9 + yy > 900) & (abs(xx - 4100) > 90) | (xx > 8150)
+image = np.stack([(xx * 3 + yy * k) % 211 + 20 for k in (1, 2, 5)] + [np.full((h, w), 255)]).astype('u1') * seen
+ds = gdal.GetDriverByName('GTiff').Create(folder + '/s.tif', w, h, 4, 1, ['TILED=YES', 'COMPRESS=DEFLATE', 'SPARSE_OK=TRUE', 'ALPHA=YES'])
+ds.SetGeoTransform((0, 1, 0, 0, 0, -1))
+ds.WriteArray(image)
+ds = None
+src = gdal.Open(folder + '/s.tif')
+ds, facts = image_clip.clip(src, None, 'aoi', None, (0, 0, w, h), folder + '/line.tif', zstd=False, filled=image_clip.Filled(src))
+xml, rects = ds.GetMetadata('xml:VRT')[0], facts['rects']
+
+class Full:                                                     # a drive with no space left after the first squares
+    def __init__(self, file): self.file, self.left = file, 2
+    def write(self, data):
+        self.left -= 1
+        if self.left < 0: raise OSError('No space left on device')
+        self.file.write(data)
+    def close(self): self.file.close()
+
+for size, codec, more in ((512, 'JPEG', ['QUALITY=80']), (1024, 'DEFLATE', ['PREDICTOR=2']), (4096, 'LZW', []), (256, 'WEBP', [])):
+    if '<Value>%s</Value>' % codec not in have:
+        continue
+    jpeg, options = codec == 'JPEG', ['COMPRESS=' + codec, 'BLOCKSIZE=%d' % size, 'BIGTIFF=YES', 'OVERVIEWS=FORCE_USE_EXISTING'] + more
+    build = lambda seen=None: pyramid.build(xml, w, h, 4, 1, rects, size, 'LANCZOS', folder + '/level', zstd=False, on_off=jpeg, seen=seen)
+    write = lambda name, files, ready=None: cog_parts.write(folder + name, xml, files, 4, 'Byte', jpeg, rects, size, options, threads=3, ready=ready)
+    levels = build()
+    write('/twice.tif', levels)
+    twice = open(folder + '/twice.tif', 'rb').read()
+    if codec == 'DEFLATE' and int(gdal.VersionInfo()) >= 3130000:       # 8193 px: a window that GDAL rounds past the edge
+        gdal.GetDriverByName('COG').CreateCopy(folder + '/gdal.tif', gdal.GetDriverByName('MEM').CreateCopy('', src),
+                                               options=options[:2] + ['OVERVIEW_RESAMPLING=LANCZOS'])
+        a, b = (gdal.Open(folder + name) for name in ('/gdal.tif', '/twice.tif'))
+        n = a.GetRasterBand(1).GetOverviewCount()
+        same = n == b.GetRasterBand(1).GetOverviewCount()               # numbers may be rounded one step the other way
+        for i, k in [(i, k) for i in (1, 2, 3, 4) for k in range(n)]:
+            off = abs(a.GetRasterBand(i).GetOverview(k).ReadAsArray().astype(int) - b.GetRasterBand(i).GetOverview(k).ReadAsArray())
+            same = same and bool(off.max() <= 1 and (off > 0).mean() < 0.0001)
+        print(json.dumps(dict(case='as GDAL', same=same, left=False, levels=n)))
+    for case in ('good', 'damaged', 'full', 'other options')[:4 if jpeg else 1]:
+        given = options[:2] + ['QUALITY=60'] if case == 'other options' else options
+        ready = cog_parts.Ready(folder + '/tiles', xml, 4, 'Byte', jpeg, rects, size, given)
+        if case == 'full':
+            ready.file = Full(ready.file)
+        levels = build(ready.take)
+        ready.done()
+        if case == 'damaged':
+            with open(folder + '/tiles', 'r+b') as f:
+                f.truncate(ready.end // 2)
+        got = write('/once.tif', levels, ready)
+        kept = os.path.exists(folder + '/tiles')
+        ready.remove()
+        print(json.dumps(dict(codec=codec, size=size, case=case, same=open(folder + '/once.tif', 'rb').read() == twice, squares=got['squares'],
+                              again=got['again'], index=len(ready.index), kept=kept, problem=ready.problem, left=os.path.exists(folder + '/tiles'))))
+"""
+
 OVERVIEWS = r"""
 import sys, json, os
 import numpy as np
@@ -236,7 +300,7 @@ class ImagePartsTests(unittest.TestCase):
         self.assertNotIn("Pyramid   :", log)
         parts, log = self.convert(source, *args)
         self.assertIn("Pyramid   : ", log)
-        self.assertRegex(log, r"Tiles     : [\d,]+ encoded, [\d,]+ empty ones copied")
+        self.assertRegex(log, r"Tiles     : [\d,]+ with image, [\d,]+ empty ones copied")
         self.assertNotIn("left to GDAL", log)
         got = self.compare(plain, parts)
         self.assertTrue(got["grid"])
@@ -282,6 +346,52 @@ class ImagePartsTests(unittest.TestCase):
                 self.assertTrue(row["same"])
                 if row["source"] == "rgba.tif" and row["codec"] != "ZSTD":      # its tiles are the largest
                     self.assertGreater(row["empty"], 0)
+
+    def test_reading_once_gives_the_same_file(self):
+        """The full-size tiles are encoded while the overviews are made (cog_parts.Ready). Every byte stays the same, and
+        whatever goes wrong with the tiles kept aside only means that the source is read again."""
+        run = subprocess.run([self.eng["python"], "-c", READ_ONCE, tempfile.mkdtemp(dir=self.tmp)], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR)), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+        self.assertGreaterEqual(len(rows), 6, run.stdout)
+        for row in rows:
+            with self.subTest(**row):
+                self.assertTrue(row["same"])
+                self.assertFalse(row["left"])
+                if row["case"] == "good":
+                    self.assertIsNone(row["problem"])
+                    self.assertGreater(row["index"], 0)
+                    self.assertLessEqual(row["again"], 3)               # the squares of one pixel at the right edge
+                elif row["case"] == "damaged":
+                    self.assertGreater(row["again"], 0)
+                elif row["case"] == "full":
+                    self.assertIn("No space left", row["problem"])
+                    self.assertEqual((row["index"], row["kept"]), (0, False))   # its space is free again at once
+
+    def test_when_the_source_is_read_once(self):
+        clip = ("--clip", os.path.join(self.tmp, "two.gpkg"))
+        _made, log = self.convert("rgba.tif", "-c", "JPEG", *clip)
+        self.assertRegex(log, r"Reading   : once, the finished tiles \(about [\d.]+ [GM]B\) wait in the temporary folder")
+        self.assertRegex(log, r"Pyramid   : .* MB temporary and [\d.]+ MB of finished tiles")
+        code = ("import json, sys\nfrom osgeo import gdal\ngdal.UseExceptions()\n"
+                "from rasteropt import cog_helpers, cog_parts, image_clip, parts_size, pyramid\n"
+                "for m in (cog_parts, image_clip, parts_size, pyramid): m.gdal = gdal\n"
+                "h = cog_helpers.HelperMixin(); h._zstd_available = lambda: False\nds = gdal.Open(sys.argv[1])\n"
+                "real, large, small = parts_size.measure, sys.argv[1], sys.argv[1] + '.small'\nopen(small, 'w').close()\n"
+                "def ask(free, kind='fixed', codec='JPEG', source=large):\n"
+                "    parts_size.measure = lambda *a, **k: dict(bytes=1000 << 20, empty_bytes=0, temp_bytes=300 << 20, ready_bytes=700 << 20)\n"
+                "    h._free_disk_mb, cog_helpers.drive_kind, said = (lambda f: free), (lambda f: kind), []\n"
+                "    parts, note = dict(rects=[]), type('N', (), dict(pushInfo=lambda s, t: said.append(t)))()\n"
+                "    h._check_space(ds, parts, [], codec, 512, False, source, sys.argv[2], sys.argv[2], note)\n"
+                "    return bool(parts.get('once')), sum('Reading' in s for s in said)\n"
+                "print(json.dumps(dict(room=ask(9000), tight=ask(2000), unknown=ask(None), network=ask(9000, 'network'), "
+                "lossless=ask(9000, codec='LZW', source=small))))")
+        run = subprocess.run([self.eng["python"], "-c", code, os.path.join(self.tmp, "rgba.tif"), self.tmp], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR)), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout.strip().splitlines()[-1]), dict(
+            room=[True, 1], tight=[False, 1], unknown=[False, 1], network=[False, 0], lossless=[False, 0]))
 
     def test_overviews_at_the_edges(self):
         """No black dashes next to the clip line and no black edge, also when the source has overviews of its own."""
@@ -332,7 +442,7 @@ class ImagePartsTests(unittest.TestCase):
                 "h = cog_helpers.HelperMixin(); h._free_disk_mb = lambda f: 0.1; h._zstd_available = lambda: False\n"
                 "said = []; note = type('N', (), dict(pushInfo=lambda s, t: said.append(t)))()\nds = gdal.Open(sys.argv[1])\n"
                 "rects = [(0, 0, ds.RasterXSize, ds.RasterYSize)]\n"
-                "try: h._check_space(ds, dict(rects=rects), ['COMPRESS=DEFLATE', 'BLOCKSIZE=512'], 'DEFLATE', 512, False, sys.argv[2], sys.argv[2], note)\n"
+                "try: h._check_space(ds, dict(rects=rects), ['COMPRESS=DEFLATE', 'BLOCKSIZE=512'], 'DEFLATE', 512, False, sys.argv[1], sys.argv[2], sys.argv[2], note)\n"
                 "except COGError as exc: print('stopped:', exc)")
         run = subprocess.run([self.eng["python"], "-c", code, os.path.join(self.tmp, "rgba.tif"), self.tmp], capture_output=True, text=True,
                              env=dict(self.env, PYTHONPATH=str(PROJECT_DIR)), timeout=300)

@@ -13,6 +13,9 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   their bytes, and the overviews are built only where there is image, on all processor cores.
 - **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
   empty tile only once. The file is the same as the one GDAL's COG driver writes, byte for byte.
+- **The original is read once instead of twice.** The full-size tiles are made while the overviews are, and wait in the
+  temporary folder. The file stays the same, byte for byte. In a simulation of a drive at 30 MB/s a clip took 53 s instead
+  of 88 s, on a local drive 40 s instead of 49 s. When the space for it is missing, the original is read twice as before.
 - **Empty JPEG tiles are recognised by their size, start and end** instead of being read in full. The search took 49 of
   108 minutes for a 72 GB ortho on a network drive; in a simulation of that drive it is 14 times faster.
 - **The size estimate works for them.** Its samples come from the parts that hold image, and empty tiles are counted. It

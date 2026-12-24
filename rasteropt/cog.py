@@ -845,15 +845,26 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         write_src = None                # what the COG driver gets, when that is not src_ds
         parts = self._tl.parts if self._large_image(src_ds) and pyramid.possible(resampling) else None
 
+        # Built by cog_options, the same code the size estimate uses.
+        # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
+        # is about as small as level 9 and up to ~2x faster.
+        def cog_opts(overviews):
+            return cog_creation_options(
+                compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
+                max_z_error=max_z_error, blocksize=blocksize,
+                bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
+                sparse_tiles=sparse_tiles, overviews=overviews, resampling=resampling,
+                overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
+                overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
+
         if build_ovr and parts and not self._cfg.get('web_tiles'):
-            self._check_space(src_ds, parts, cog_creation_options(
-                compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality, max_z_error=max_z_error, blocksize=blocksize,
-                overviews='none'), compress, blocksize, sparse_tiles, work_folder, output_folder, feedback)
+            self._check_space(src_ds, parts, cog_opts('none'), compress, blocksize, sparse_tiles, input_path, work_folder,
+                              output_folder, feedback)
             t0 = time.time()
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
             self._stage(feedback, 'Building overviews')
             write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, work_folder,
-                                          cleanup, feedback)
+                                          cleanup, feedback, cog_opts('force'))
             use_force = write_src is not None
             timings['ovr'] = time.time() - t0
             if use_force:
@@ -975,18 +986,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # IGNORE_EXISTING → OVERVIEW_COMPRESS set and must be compatible:
         #   JPEG source → JPEG (YCbCr photometric), ZSTD → ZSTD, else DEFLATE.
 
-        # Built by cog_options, the same code the size estimate uses.
-        # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
-        # is about as small as level 9 and up to ~2x faster.
-        opts = cog_creation_options(
-            compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
-            max_z_error=max_z_error, blocksize=blocksize,
-            bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
-            sparse_tiles=sparse_tiles,
-            overviews='none' if not build_ovr else 'force' if use_force else 'ignore',
-            resampling=resampling,
-            overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
-            overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
+        opts = cog_opts('none' if not build_ovr else 'force' if use_force else 'ignore')
         if self._cfg.get('web_tiles'):
             opts.append('TILING_SCHEME=GoogleMapsCompatible')   # already on that grid: GDAL does not warp again
 

@@ -47,11 +47,18 @@ def _windows(rects, window):
     return out
 
 
+def _within(start, size, limit):
+    """GDAL rounds a window to whole pixels and refuses one that then ends outside. Two halves do that: the last window
+    of a level that is 8193 px wide starts at 16.5 and ends at 4113, and becomes 17 + 4097."""
+    return start, size - 1e-6 if int(start + 0.5) + int(size + 0.5) > limit else size
+
+
 def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix, threads=None, zstd=True, on_off=False,
-          cancelled=lambda: False, progress=lambda part: None):
+          cancelled=lambda: False, progress=lambda part: None, seen=None):
     """Write the levels of the VRT ``xml`` (its last band is the alpha band) to ``prefix``1.tif, 2.tif, ...
     ``rects`` are the parts of it that hold image, ``on_off``: transparency ends up as a mask (JPEG), so the levels
-    get no half-transparent pixels. Returns the file names, or None after a cancel."""
+    get no half-transparent pixels. ``seen(mem, left, top, window)`` gets the full-size pixels that a window of the
+    first level is made of, before anything is changed (cog_parts.Ready). Returns the file names, or None after a cancel."""
     how = getattr(gdal, RESAMPLE[str(resampling).upper()])
     threads = max(1, threads or os.cpu_count() or 1)
     sizes = level_sizes(width, height, blocksize)
@@ -94,7 +101,10 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
             # marked as alpha: transparent pixels then have no part in the colours, which would be dark at every edge
             mem.GetRasterBand(bands).SetColorInterpretation(gdal.GCI_AlphaBand)
             mem.WriteRaster(0, 0, right - left, bottom - top, ds.ReadRaster(left, top, right - left, bottom - top))
-            area = (area[0] - left, area[1] - top) + area[2:]
+            if seen and source == xml:
+                seen(mem, left, top, spot)
+            across, down = _within(area[0] - left, area[2], right - left), _within(area[1] - top, area[3], bottom - top)
+            area = across[0], down[0], across[1], down[1]
             data = mem.ReadRaster(*area, buf_xsize=nw, buf_ysize=nh, band_list=colors, resample_alg=how)
             # The transparency goes through the same filter, as band 1 so that it leaves out its own empty pixels too. It
             # is 0 where the filter found too little image for a colour: those pixels came out black before.
