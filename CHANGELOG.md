@@ -5,6 +5,28 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ## Unreleased
 
+### Very large images
+- **Clipping an image with transparency no longer copies it.** Only the windows on the clip line are rewritten, the
+  inside is read from the source and the outside is skipped. This is used at any size. A new pixel size, the
+  black-border mask, "all touched" and rotated rasters still use the warp; the log says why.
+- **Empty parts are skipped, with or without a clip.** From 500 megapixels on, fully transparent tiles are found from
+  their bytes, and the overviews are built only where there is image, on all processor cores.
+- **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
+  empty tile only once. The file is the same as the one GDAL's COG driver writes, byte for byte.
+- On a 2-core machine, an ortho of 477,328 x 1,566,684 px that is almost all empty took 7 min 55 s with a clip. A
+  11.7-gigapixel one with 4.9 % image took 57 s.
+- **A clip layer in another coordinate system follows the curve of its edges.** It was off by up to 0.3 m along a 6 km
+  edge. DEMs too.
+- **A clip keeps the holes of an internal mask.** They came out opaque.
+
+### Fixed
+- **A new version no longer runs the engine of an older copy.** When the saved GDAL was the Python inside another
+  Raster Optimizer folder, its engine was used as well.
+- **"No GDAL engine selected" no longer stays under the clip layer** when the app starts with a saved clip and GDAL is
+  still being looked for.
+- **Choosing a clip for the next raster no longer marks the running one as out of bounds**, or offers to remove it. A
+  raster that is already written stays shown as done.
+
 ### Downloads
 - The release page starts with a **Download for Windows** button and says where QGIS and RustGIS users get the
   plugin. The website and the README lead to the same downloads.
