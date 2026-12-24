@@ -80,6 +80,7 @@ for level in range(out['levels'][0] + 1):
     out['rows'].append(dict(size=(w, h) == (w2, h2), seen=len(seen), mask=sum(1 for p, q in zip(ma, mb) if bool(p) != bool(q)),
                             colour=sum(sum(1 for i in seen if p[i] != q[i]) for p, q in zip(ca, cb)),
                             far=sum(sum(1 for i in seen if abs(p[i] - q[i]) > 24) for p, q in zip(ca, cb))))
+out['gdal'] = int(gdal.VersionInfo())
 print(json.dumps(out))
 """
 
@@ -247,9 +248,10 @@ class ImagePartsTests(unittest.TestCase):
         self.assertEqual(full["colour"], 0)
         for row in got["rows"][1:3]:
             self.assertTrue(row["size"])
-            self.assertLess(row["mask"], row["seen"] * 0.02, got)
-            # the pattern has hard edges on purpose; GDAL versions differ from each other there as well
-            self.assertLess(row["far"], row["seen"] * 0.04, got)
+            # the same overviews as GDAL's, except that before 3.13 GDAL makes a dark edge that is one pixel too wide
+            new = got["gdal"] >= 3130000
+            self.assertLess(row["mask"], row["seen"] * (0.0005 if new else 0.03), got)
+            self.assertLess(row["far"], row["seen"] * (0.0005 if new else 0.04), got)
         return log
 
     def test_clip_gives_the_same_picture(self):
