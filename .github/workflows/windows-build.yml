@@ -65,4 +65,4 @@ jobs:
             Start-Sleep -Seconds 15
           }
           if ($LASTEXITCODE -ne 0) { Write-Error "No release for $env:GITHUB_REF_NAME"; exit 1 }
-          gh release upload $env:GITHUB_REF_NAME "${{ steps.build.outputs.zip }}" "${{ steps.build.outputs.setup }}" --clobber
+          gh release upload $env:GITHUB_REF_NAME "${{ steps.build.outputs.setup }}#Windows app: installer" "${{ steps.build.outputs.zip }}#Windows app: portable ZIP, no installation" --clobber

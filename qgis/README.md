@@ -68,9 +68,10 @@ the free memory (for its log and planning); without it, it asks the operating sy
 
 ## Install
 
-1. Build the zip (see below), or take it from a release on GitHub.
-2. In QGIS: **Plugins › Manage and Install Plugins › Install from ZIP**, choose
-   `raster_optimizer-1.3.0.zip`, then **Install Plugin**.
+In QGIS, open **Plugins › Manage and Install Plugins**, search for **Raster Optimizer**, then click
+**Install Plugin**.
+
+To install a zip that you built yourself (see below), use **Install from ZIP** in the same window.
 
 ## How it behaves inside QGIS
 

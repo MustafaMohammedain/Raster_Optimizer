@@ -57,9 +57,10 @@ try {
         <figcaption>Overviews · tiles · compression · streaming</figcaption>
       </figure>
       <div class="actions">
-        <a href="#get-started" class="chip primary">Install &amp; run <span aria-hidden="true">↓</span></a>
-        <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases" target="_blank" rel="noopener" class="chip">Download v1.3.0 <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases/latest" class="chip primary" data-download="setup">Download for Windows <span aria-hidden="true">↓</span></a>
+        <a href="#get-started" class="chip">QGIS, RustGIS, CLI <span aria-hidden="true">↓</span></a>
       </div>
+      <div class="meta">Windows 10 or 11 &nbsp;·&nbsp; no QGIS or Python needed<span data-size="setup"></span></div>
       <div class="meta">Open source (GPL-3.0) &nbsp;·&nbsp; GDAL 3.1+ &nbsp;·&nbsp; QGIS 3.34–4.x &amp; RustGIS</div>
     </div>
   </div>
@@ -205,21 +206,21 @@ try {
 
     <div class="install-grid">
       <article class="install-card" id="install-desktop">
-        <h3>1. Desktop App &amp; CLI</h3>
-        <p>Runs in Edge or Chrome app mode on Windows, or headlessly on Linux/macOS.</p>
+        <h3>1. Windows App</h3>
+        <p>Brings its own Python and GDAL, so nothing else is needed on the PC.</p>
         <ol>
-          <li>Download or clone the <a href="https://github.com/MustafaMohammedain/Raster_Optimizer" target="_blank" rel="noopener">repository ↗</a>.</li>
-          <li>Double-click <code>Raster Optimizer.cmd</code> (finds Python/QGIS/OSGeo4W automatically) or <code>Raster Optimizer.pyw</code>.</li>
-          <li>Or run <code>python -m rasteropt --cli cog ...</code> for scripted batches.</li>
+          <li><a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases/latest" data-download="setup">Download the installer</a>, or the <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases/latest" data-download="portable">portable ZIP</a> to run it without installing.</li>
+          <li>Open it. The preview is not code-signed yet: if Windows says it protected your PC, choose <strong>More info → Run anyway</strong>.</li>
         </ol>
+        <p>On Linux or macOS, or for scripted batches, get the <a href="https://github.com/MustafaMohammedain/Raster_Optimizer" target="_blank" rel="noopener">source ↗</a> and run <code>python -m rasteropt --cli cog ...</code></p>
       </article>
 
       <article class="install-card" id="install-qgis">
         <h3>2. QGIS Plugin (3.34 – 4.x)</h3>
         <p>Dockable workspace, Processing Toolbox algorithms, Inspect, and Codec Advisor.</p>
         <ol>
-          <li>Download <code>raster_optimizer.zip</code> from <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases" target="_blank" rel="noopener">GitHub Releases ↗</a> (or build with <code>python qgis/build_plugin.py</code>).</li>
-          <li>In QGIS, open <strong>Plugins → Manage and Install Plugins → Install from ZIP</strong>.</li>
+          <li>In QGIS, open <strong>Plugins → Manage and Install Plugins</strong>.</li>
+          <li>Search for <strong>Raster Optimizer</strong>, then click <strong>Install Plugin</strong>.</li>
           <li>Click the <strong>Raster Optimizer</strong> toolbar icon or open <strong>Raster → Raster Optimizer</strong>.</li>
         </ol>
       </article>
@@ -228,7 +229,7 @@ try {
         <h3>3. RustGIS Plugin (.rgplugin)</h3>
         <p>Native integration for RustGIS Desktop and <code>rustgis-cli</code> powered by <code>uv</code> Python 3.12 + <code>rasterio</code>.</p>
         <ol>
-          <li>Install the <code>.rgplugin</code> package via RustGIS Plugin Manager or <code>rustgis-cli</code>.</li>
+          <li>Install the <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases/latest" target="_blank" rel="noopener"><code>.rgplugin</code> package ↗</a> via RustGIS Plugin Manager or <code>rustgis-cli</code>.</li>
           <li>Run Optimize, Compress, Inspect &amp; COG Check, or Codec Advisor from the ribbon.</li>
           <li>Uses the same 7-point safety verification and 4th-band guard.</li>
         </ol>
@@ -309,7 +310,7 @@ try {
             <tbody>
               <tr><td><strong>QGIS</strong> (or OSGeo4W)</td><td>Double-click <code>Raster Optimizer.cmd</code>. It discovers QGIS’s GDAL automatically—nothing extra to install.</td></tr>
               <tr><td><strong>Python</strong> (from python.org)</td><td>Run <code>Raster Optimizer.pyw</code>, click the GDAL button, and choose <strong>Install GDAL</strong> (or <strong>Install from file…</strong> for offline <code>.whl</code> installs).</td></tr>
-              <tr><td><strong>Neither</strong></td><td>Install QGIS or Python 3.8+, then follow the matching row above.</td></tr>
+              <tr><td><strong>Neither</strong></td><td>Use the <a href="https://github.com/MustafaMohammedain/Raster_Optimizer/releases/latest" data-download="setup">Windows app</a>. It brings its own GDAL and Python.</td></tr>
             </tbody>
           </table>
         </div>
