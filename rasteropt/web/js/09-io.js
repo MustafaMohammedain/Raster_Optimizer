@@ -116,6 +116,7 @@ async function loadVectorInfo(path) {
   const meta = $('#clipMeta'), lf = $('#clipLayerField'), sel = $('#f_clip_layer');
   if (!path || !path.trim()) { meta.textContent = ''; meta.className = 'clip-meta'; lf.style.display = 'none'; scheduleClipCheck(); return; }
   meta.textContent = 'Reading vector layers…'; meta.className = 'clip-meta';
+  if (!S.engineChecked) return;    // GDAL reads the layers: pollOnce() calls this again once it is found
   try {
     const r = await api('/api/vector', { path });
     const lyrs = r.layers || [];
@@ -219,6 +220,7 @@ async function pollOnce() {
       scheduleEstimate();
       renderRunState();
       renderBench();
+      if (S.form.clip_enabled && S.form.clip_path) loadVectorInfo(S.form.clip_path);
       if (S.engine && S.files.length) {
         inspectQueueFiles(S.files.filter(x => !x.isdir).map(x => x.path));
         scheduleClipCheck();

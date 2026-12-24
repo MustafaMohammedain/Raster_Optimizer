@@ -249,6 +249,28 @@ class TestInterface(unittest.TestCase):
         self.assertEqual(self.js("""() => { const ids = [...document.querySelectorAll('[id]')].map(e => e.id);
                                           return ids.filter((v, i) => ids.indexOf(v) !== i); }"""), [])
 
+    def test_clip_layer_is_read_once_gdal_is_found(self):
+        # a saved clip is loaded at start, before the check of GDAL ends: its error must not stay on screen
+        clip = os.path.join(self.tmp, "clip.geojson")
+        ring = [[56.0, 22.0], [56.1, 22.0], [56.1, 22.1], [56.0, 22.0]]
+        with open(clip, "w", encoding="utf-8") as fh:
+            json.dump(dict(type="FeatureCollection", features=[dict(type="Feature", properties={}, geometry=dict(
+                type="Polygon", coordinates=[ring]))]), fh)
+        found = []
+        missing = json.dumps(dict(error="No GDAL engine selected. Open the GDAL engine window."))
+        self.page.route("**/api/vector*", lambda r: r.continue_() if found else r.fulfill(
+            status=400, content_type="application/json", body=missing))
+        for checked in (False, True):          # still being checked; none found, then one is picked
+            with self.subTest(checked=checked):
+                found.clear()
+                self.js("""async ([p, checked]) => { clearTimeout(_pollTimer); S.engine = null; S.engineChecked = checked;
+                               S.form.clip_enabled = true; S.form.clip_path = p; await loadVectorInfo(p); }""", [clip, checked])
+                text = self.js("() => $('#clipMeta').textContent")
+                self.assertEqual("No GDAL engine" in text, checked, text)
+                found.append(True)
+                self.js("() => pollOnce()")
+                self.page.wait_for_function("() => $('#clipMeta').textContent.startsWith('1 feature')", timeout=30000)
+
     def test_the_run_button_works_from_the_keyboard(self):
         self.add("rgb")
         self.js("() => { applyPreset('ortho'); syncFormToDom(); renderQueue(); }")
