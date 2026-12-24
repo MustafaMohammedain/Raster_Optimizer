@@ -10,7 +10,8 @@ Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.work
 import os
 import threading
 import xml.etree.ElementTree as ET
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+from .image_clip import several
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -85,25 +86,13 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
                 return None                                             # nothing to see: stays out of the file
             return x, y, nw, nh, ds.ReadRaster(*area, buf_xsize=nw, buf_ysize=nh, band_list=colors, resample_alg=how), alpha
 
-        with ThreadPoolExecutor(threads) as pool:
-            spots, running = iter(sorted(todo, key=lambda s: (s[1], s[0]))), set()
-            while True:
-                while len(running) < threads * 2 and not cancelled():
-                    spot = next(spots, None)
-                    if spot is None:
-                        break
-                    running.add(pool.submit(shrink, spot))
-                if not running:
-                    break
-                finished, running = wait(running, return_when=FIRST_COMPLETED)
-                for job in finished:
-                    got = job.result()
-                    total += 1
-                    if got and not cancelled():
-                        x, y, nw, nh, data, alpha = got
-                        out.WriteRaster(x, y, nw, nh, data, band_list=colors)
-                        out.GetRasterBand(bands).WriteRaster(x, y, nw, nh, alpha)
-                progress(total / float(max(1, sum(counts))))
+        for got in several(shrink, sorted(todo, key=lambda s: (s[1], s[0])), threads, cancelled):
+            total += 1
+            if got and not cancelled():
+                x, y, nw, nh, data, alpha = got
+                out.WriteRaster(x, y, nw, nh, data, band_list=colors)
+                out.GetRasterBand(bands).WriteRaster(x, y, nw, nh, alpha)
+            progress(total / float(max(1, sum(counts))))
         out.FlushCache()
         out = None
         opened.clear()

@@ -203,7 +203,7 @@ class ClipMixin:
         if mode == 'alpha':
             if not why:
                 done = fast(lambda *vector: self._clip_image(src_ds, vector, (c0, r0, c1, r1), output_folder, feedback,
-                                                             n_poly, layer_name, why))
+                                                             n_poly, layer_name, why, thread_val))
                 if done is not None:
                     return done
             feedback.pushInfo('  Clip way  : standard warp, because ' + '; '.join(why))
@@ -252,7 +252,7 @@ class ClipMixin:
                                   n_poly, layer_name, outside, res_txt),
                               'Clip', resample_alg=resample_alg)
 
-    def _clip_image(self, src_ds, vector, window, output_folder, feedback, n_poly, layer_label, why):
+    def _clip_image(self, src_ds, vector, window, output_folder, feedback, n_poly, layer_label, why, thread_val):
         """Clip an image with transparency by rewriting only the clip line (image_clip.py). Returns (dataset,
         tmp_path), or None after adding the reason to ``why``."""
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
@@ -265,7 +265,8 @@ class ClipMixin:
             out, facts = image_clip.clip(
                 src_ds, *vector, window, tmp_path, zstd=self._zstd_available(), free_mb=self._free_disk_mb(output_folder),
                 cancelled=feedback.isCanceled, progress=lambda part: self._progress_cb(part, '', feedback),
-                filled=image_clip.Filled(src_ds, feedback.isCanceled))
+                filled=image_clip.Filled(src_ds, feedback.isCanceled),
+                threads=1 if str(thread_val) == '1' else os.cpu_count() or 1)
         except image_clip.NotPossible as exc:
             why.append(str(exc))
         except Exception as exc:
