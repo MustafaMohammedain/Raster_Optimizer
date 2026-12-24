@@ -156,6 +156,21 @@ class TestProbeWriteTest(unittest.TestCase):
                     self.assertTrue(engine.candidate_ok(c), c["info"])
                     self.assertNotIn("PROJ_LIB", engine.worker_cmd(c, "--worker", "x")[1])
 
+    def test_the_python_of_another_download_is_not_used(self):
+        """After an update into a new folder the saved engine is the old folder's Python, which runs the old engine."""
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.path.join(tmp, "Raster Optimizer 1.3.0", "python")
+            os.makedirs(old)
+            for name in ("python.exe", "python313._pth"):
+                open(os.path.join(old, name), "w").close()
+            saved = dict(python=os.path.join(old, "python.exe"), kind="python", chosen="manual")
+            self.assertTrue(engine.another_copy(saved["python"]))
+            self.assertFalse(engine.candidate_ok(engine.probe_candidate(dict(saved))))
+            best = engine.find_best_engine(saved)
+            self.assertNotEqual((best or {}).get("python"), saved["python"])
+            with mock.patch.object(engine.sys, "executable", os.path.join(old, "pythonw.exe")):
+                self.assertFalse(engine.another_copy(saved["python"]))          # its own copy is fine
+
     def test_a_good_environment_is_left_alone(self):
         self.assertIsNone(engine.own_data_env({"PATH": "x"}))
         self.assertEqual(engine.own_data_env({"PATH": "x", "PROJ_LIB": ""}), {"PATH": "x"})

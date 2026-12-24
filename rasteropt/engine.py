@@ -344,6 +344,9 @@ def own_data_env(env=None):
 def probe_candidate(cand):
     """Probe a Python interpreter for GDAL & GTiff compression capabilities."""
     cand = dict(cand)
+    if another_copy(cand["python"]):
+        cand["info"] = {"error": "This Python belongs to another copy of Raster Optimizer."}
+        return cand
     # one file per call: the GDAL dialog probes several interpreters at once
     # (threads of one process), and a shared name let one probe delete the
     # script another was about to run
@@ -541,10 +544,20 @@ def ensure_pip(python, env=None):
         return False, str(exc)
 
 
+def bundled_python(python):
+    """True for the embeddable Python of an all-in-one Windows download (it has a ``python313._pth``)."""
+    return bool(glob.glob(os.path.join(glob.escape(os.path.dirname(python)), "python*._pth")))
+
+
 def running_in_bundle():
-    """True inside the all-in-one Windows download: its embeddable Python (``python313._pth``)
-    carries the GDAL that release was tested with."""
-    return bool(glob.glob(os.path.join(glob.escape(os.path.dirname(sys.executable)), "python*._pth")))
+    """True inside the all-in-one Windows download: its Python carries the GDAL that release was tested with."""
+    return bundled_python(sys.executable)
+
+
+def another_copy(python):
+    """True for the Python inside another Raster Optimizer download. It always runs the program files next to it, so
+    this version's window would drive an older engine."""
+    return bundled_python(python) and norm_path(os.path.dirname(python)) != norm_path(os.path.dirname(sys.executable))
 
 
 def find_best_engine(saved=None):
