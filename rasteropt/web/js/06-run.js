@@ -64,7 +64,7 @@ function renderRunState() {
 
   let badFiles = 0;
   for (const x of S.files) {
-    if (!x.isdir && !formFor(x.path).auto_route && fileIssues(S.finfo[fkey(x.path)], x.path).some(i => i.lvl === 'err')) badFiles++;
+    if (!x.isdir && !runFormFor(x.path) && !formFor(x.path).auto_route && fileIssues(S.finfo[fkey(x.path)], x.path).some(i => i.lvl === 'err')) badFiles++;
   }
   if (badFiles && !blocker) {
     hints.push({
@@ -143,6 +143,8 @@ async function startBatch(overrideFiles = null) {
   // rasters with the same settings run as one engine batch; the batches run one after another
   const groups = runGroups(items);
   S.runPlan = groups.slice(1);
+  for (const r of (S.job?.results || [])) if (r.input && r.status === 'OK') S.written[fkey(r.input)] = r;
+  for (const g of groups) for (const p of g.files) delete S.written[fkey(p)];
   S.chainResults = [];
   S.runEst = {};                 // estimates this run starts with, to compare with the real sizes
   for (const [k, v] of Object.entries(S.dryByFile)) if (!S.dryStale && v.status === 'ok') S.runEst[k] = v.est_bytes;

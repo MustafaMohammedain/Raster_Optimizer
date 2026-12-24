@@ -590,11 +590,14 @@ function renderDiskBudget() {
 }
 
 // ── Instant Out-of-Bounds Clip Pre-Flight Checker (No Map) ───────────────────
+// The rasters of a running batch keep the clip they were started with, so a clip chosen for the next
+// rasters says nothing about them: not checked, not marked, not offered for removal.
 let _clipTimer = null;
+function clipCheckPaths() { return S.files.filter(x => !x.isdir && !runFormFor(x.path)).map(x => x.path); }
 function scheduleClipCheck() {
   clearTimeout(_clipTimer);
   const f = S.form;
-  const filePaths = S.files.filter(x => !x.isdir).map(x => x.path);
+  const filePaths = clipCheckPaths();
   if (f.mode !== 'cog' || !f.clip_enabled || !(f.clip_path || '').trim() || !filePaths.length || !S.engine) {
     S.clipCheck = null;
     S.clipByFile = {};
@@ -608,7 +611,7 @@ function scheduleClipCheck() {
 
 async function runClipCheck() {
   const f = S.form;
-  const filePaths = S.files.filter(x => !x.isdir).map(x => x.path);
+  const filePaths = clipCheckPaths();
   if (f.mode !== 'cog' || !f.clip_enabled || !(f.clip_path || '').trim() || !filePaths.length || !S.engine) return;
   S.clipBusy = true;
   renderClipBoundsBar();
@@ -635,7 +638,7 @@ async function runClipCheck() {
 
 function removeOutOfBounds() {
   const before = S.files.length;
-  S.files = S.files.filter(x => x.isdir || S.clipByFile[fkey(x.path)]?.status !== 'outside');
+  S.files = S.files.filter(x => x.isdir || runFormFor(x.path) || S.clipByFile[fkey(x.path)]?.status !== 'outside');
   const removed = before - S.files.length;
   if (removed > 0) {
     markDryRunStale();

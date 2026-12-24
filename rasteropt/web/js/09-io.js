@@ -242,7 +242,10 @@ async function pollOnce() {
       S.logSince = d.job.line_count ?? S.logSince;
       if (d.job.inputs?.length) {
         // page reloaded during a batch: its files are not "new files"
-        if (jobActive() && !S.runSet.size) S.runSet = new Set(d.job.inputs.map(fkey));
+        if (jobActive() && !S.runSet.size) {
+          S.runSet = new Set(d.job.inputs.map(fkey));
+          for (const p of d.job.inputs) S.runForms[fkey(p)] ??= { ...formFor(p) };   // the saved settings: the best guess
+        }
         if (!S.files.length) addPaths(d.job.inputs, { restore: true, quiet: true });
       }
     }
@@ -279,6 +282,7 @@ async function pollOnce() {
         if (extra.length && ['done', 'partial'].includes(S.job.state)) { startBatch(extra); chained = true; }
         else renderRunState();
       }
+      scheduleClipCheck();          // the rasters of the run count again
       // the Rasters tab showed the batch as it ran; its results open when it ends
       if (!chained && (S.wsTab || 'setup') === 'setup' && (S.job.results || []).length) setWsTab('results');
     }

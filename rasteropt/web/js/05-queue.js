@@ -95,7 +95,8 @@ function sourceLossyName(inf) {
 }
 
 function fileIssues(inf, path, form = null) {
-  const f = form || (path ? formFor(path) : S.form), iss = [];
+  // a raster of the running batch is judged by the settings it is written with, not by the panel
+  const f = form || (path ? planFormFor(path) : S.form), iss = [];
   const cb = path ? S.clipByFile[fkey(path)] : null;
   if (f.mode === 'cog' && f.clip_enabled && cb) {
     if (cb.status === 'outside') iss.push({ lvl: 'err', msg: 'Out of bounds', tip: cb.detail });
@@ -349,9 +350,12 @@ function renderQueue() {
 
     const inf = S.finfo[k];
     const iss = fileIssues(inf, f.path);
-    const isOob = S.form.mode === 'cog' && S.form.clip_enabled && S.clipByFile[k]?.status === 'outside';
     const dr = (!S.dryStale && S.dryByFile[k]?.status === 'ok') ? S.dryByFile[k] : null;
-    const res = done[k];
+    // results of an earlier batch stay with their rasters while the next batch runs
+    const res = done[k] || (S.written[k]?.mode === jobMode && !runFormFor(f.path) ? S.written[k] : undefined);
+    // a clip chosen after a raster was written is for the others: it stays shown as done
+    const written = res?.status === 'OK';
+    const isOob = S.form.mode === 'cog' && S.form.clip_enabled && !written && S.clipByFile[k]?.status === 'outside';
     let dims = '', typeLine = '', stHtml = '';
 
     if (inf && inf.ok) {
@@ -372,7 +376,7 @@ function renderQueue() {
 
       // problems first, then what happened, then plain information. The routed codec
       // ('acc') is not repeated here: the Output plan column already shows it.
-      const blocking = iss.filter(i => i.lvl === 'err' || i.lvl === 'warn');
+      const blocking = iss.filter(i => (i.lvl === 'err' || i.lvl === 'warn') && !(written && CLIP_MSGS.has(i.msg)));
       const info = iss.filter(i => i.lvl === 'ok');
       const issueBadge = i => `<span class="badge ${i.lvl}" title="${esc(i.tip || i.msg)}">${esc(i.msg)}</span>`;
       if (active) {

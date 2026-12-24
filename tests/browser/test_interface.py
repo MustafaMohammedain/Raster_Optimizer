@@ -271,13 +271,42 @@ class TestInterface(unittest.TestCase):
                 self.js("() => pollOnce()")
                 self.page.wait_for_function("() => $('#clipMeta').textContent.startsWith('1 feature')", timeout=30000)
 
+    def test_a_new_clip_does_not_mark_the_running_raster(self):
+        # rgb runs without a clip; then a clip far away from it is chosen for the next raster
+        clip = os.path.join(self.tmp, "far.geojson")
+        with open(clip, "w", encoding="utf-8") as fh:
+            json.dump(dict(type="FeatureCollection", features=[dict(type="Feature", properties={}, geometry=dict(
+                type="Polygon", coordinates=[[[10.0, 50.0], [10.1, 50.0], [10.1, 50.1], [10.0, 50.0]]]))]), fh)
+        self.add("rgb", "rgba")
+        paths = self.js("() => S.files.map(x => x.path)")
+        marked = """() => Object.fromEntries([...document.querySelectorAll('#fileList .qrow')].map(r =>
+            [r.querySelector('.fc-name').textContent, r.classList.contains('oob')]))"""
+        # the state of a batch that is writing rgb; polling is stopped so that it stays
+        self.js("""([run, clip]) => { clearTimeout(_pollTimer); window.pollOnce = () => {};
+                       S.job = { state: 'running', mode: 'cog', kind: 'batch', file_name: 'rgb', pct: 4, results: [], file_count: 1, file_idx: 1 };
+                       S.runForms = { [fkey(run)]: { ...S.form } }; S.runSet = new Set([fkey(run)]);
+                       S.form.clip_enabled = true; S.form.clip_path = clip; return loadVectorInfo(clip); }""", [paths[0], clip])
+        self.page.wait_for_function("() => S.clipCheck?.summary && !S.clipBusy", timeout=60000)
+        self.assertEqual(self.js(marked), {"rgb.tif": False, "rgba.tif": True})
+        self.assertEqual(self.js("() => S.clipCheck.summary.total"), 1)
+        self.js("() => removeOutOfBounds()")                 # takes the next raster out, never the running one
+        self.assertEqual(self.js("() => S.files.map(x => x.path)"), paths[:1])
+        # written, and a raster of a later batch: shown as done, not as an error
+        self.js("""p => { S.job = { ...S.job, state: 'done', results: [{ input: p, mode: 'cog', status: 'OK', verified: true, reduction_pct: 40 }] };
+                       S.runForms = {}; return runClipCheck(); }""", paths[0])
+        self.assertEqual(self.js("() => S.clipCheck.summary.outside"), 1)
+        self.assertEqual(self.js(marked), {"rgb.tif": False})
+        self.assertIn("Checked, 40% smaller", self.js("() => document.querySelector('#fileList .fc-st').textContent"))
+
     def test_the_run_button_works_from_the_keyboard(self):
         self.add("rgb")
         self.js("() => { applyPreset('ortho'); syncFormToDom(); renderQueue(); }")
         self.js("o => { S.form.output_folder = o; syncFormToDom(); renderRunState(); }", tempfile.mkdtemp(dir=self.tmp))
+        before = self.js("() => S.job?.log_file || S.job?.started || ''")        # the batch of an earlier test
         self.page.focus("#btnRun")
         self.page.keyboard.press("Enter")
-        self.page.wait_for_function("() => S.job && !jobActive() && S.job.results.length === 1", timeout=120000)
+        self.page.wait_for_function("p => S.job && (S.job.log_file || S.job.started || '') !== p && !jobActive() && S.job.results.length === 1",
+                                    arg=before, timeout=120000)
         self.assertEqual(self.js("() => S.job.results[0].status"), "OK")
 
     def test_the_interface_knows_every_engine_setting(self):
