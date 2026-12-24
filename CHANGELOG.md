@@ -13,6 +13,13 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   their bytes, and the overviews are built only where there is image, on all processor cores.
 - **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
   empty tile only once. The file is the same as the one GDAL's COG driver writes, byte for byte.
+- **The size estimate works for them.** Its samples come from the parts that hold image, and empty tiles are counted. It
+  took 3 s and said 6.72 GB for a file of 6.75 GB; before, it never ended with a clip on a file of that size, and was 40 %
+  too low on a smaller one.
+- **The space on the drive is checked before the long steps**, with room for the temporary files. A run that cannot fit
+  stops with the numbers instead of failing at the end.
+- **Temporary rasters go to a local drive when the output is on a network drive** and there is room. `--temp-folder`
+  on the command line sets another folder.
 - On a 2-core machine, an ortho of 477,328 x 1,566,684 px that is almost all empty took 7 min 55 s with a clip. A
   11.7-gigapixel one with 4.9 % image took 57 s.
 - **A clip layer in another coordinate system follows the curve of its edges.** It was off by up to 0.3 m along a 6 km

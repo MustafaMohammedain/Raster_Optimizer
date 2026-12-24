@@ -168,7 +168,7 @@ class HelperMixin:
                 raise COGError('Not enough free space in {}: about {} needed, {} free.{}'.format(
                     folder, gb(need), gb(free * 1048576.0),
                     '' if sparse or got['empty_bytes'] < need * 0.2 else ' {} of that is for empty tiles: turn on "Sparse empty tiles" '
-                    'to leave them out.'.format(gb(got['empty_bytes']))))
+                    'to leave them out, if only GDAL-based programs such as QGIS will read the file.'.format(gb(got['empty_bytes']))))
             if free * 1048576.0 < need * 1.15:
                 feedback.pushInfo('  WARNING: this may not fit: about {} needed in {}, {} free'.format(gb(need), folder, gb(free * 1048576.0)))
 

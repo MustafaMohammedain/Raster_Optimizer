@@ -568,14 +568,17 @@ function renderDiskBudget() {
   const free = S.disk?.free ?? null;
   const tile = $('#sumDiskTile');
   if (free != null && free > 0 && measured) {
-    const p = est / free * 100, rem = free - est;
+    // very large images: the temporary files of the largest one need room next to the outputs
+    const temp = Math.max(0, ...S.files.map(x => (!x.isdir && measuredFor(x)?.temp_bytes) || 0));
+    const p = (est + temp) / free * 100, rem = free - est;
     const cls = p >= 95 ? 'err' : p >= 70 ? 'warn' : '';
     const verdict = p >= 95 ? 'Insufficient space' : p >= 70 ? 'Disk space tight' : 'Fits comfortably';
     const kind = /^[a-z]+$/i.test(S.disk.kind || '') ? ` (${S.disk.kind.toUpperCase()})` : '';
     $('#sumDisk').textContent = `${fmtBytes(free)} free`;
     $('#sumDiskSub').textContent = verdict + (S.disk.drive ? ` on ${S.disk.drive}${kind}` : '');
     tile.className = 'sum-tile' + (cls ? ' ' + cls : '');
-    tile.title = rem >= 0 ? `After the batch: ${fmtBytes(rem)} left` : `Short by ${fmtBytes(-rem)}`;
+    tile.title = (rem >= 0 ? `After the batch: ${fmtBytes(rem)} left` : `Short by ${fmtBytes(-rem)}`)
+      + (temp ? `. During it, up to ${fmtBytes(temp)} more for temporary files` : '');
   } else if (free != null && free > 0) {
     $('#sumDisk').textContent = `${fmtBytes(free)} free`;
     $('#sumDiskSub').textContent = 'Waiting for the size measurement';
