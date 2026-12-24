@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from . import cog_parts, pyramid
+from . import cog_parts, image_clip, parts_size, pyramid
 from .cog_base import COGError
 from .common import TEMP_MARKERS, drive_kind, file_size_bytes
 
@@ -139,6 +139,38 @@ class HelperMixin:
                     os.remove(path)
         except OSError:
             pass
+
+    def _check_space(self, src_ds, parts, options, compress, blocksize, sparse, work_folder, output_folder, feedback):
+        """Measure what a very large image will take before its long steps start, and stop when it cannot fit."""
+        n = src_ds.RasterCount
+        cutter = image_clip.Cutter(src_ds, None)
+        try:
+            got = parts_size.measure(cutter, [(r, False) for r in parts['rects']], (src_ds.RasterXSize, src_ds.RasterYSize), 1024, blocksize,
+                                     options, compress == 'JPEG', [src_ds.GetRasterBand(i + 1).GetColorInterpretation() for i in range(n)],
+                                     sparse=sparse, zstd=self._zstd_available())
+        except Exception as exc:
+            feedback.pushInfo('  Space     : not measured ({})'.format(exc))
+            return
+        finally:
+            cutter.close()
+        gb = lambda n: '{:.1f} GB'.format(n / 1024.0 ** 3) if n >= 1024 ** 3 else '{:.0f} MB'.format(n / 1024.0 ** 2)
+        free = self._free_disk_mb(output_folder)
+        same = os.path.normcase(os.path.splitdrive(os.path.abspath(work_folder))[0]) == os.path.normcase(
+            os.path.splitdrive(os.path.abspath(output_folder))[0])
+        feedback.pushInfo('  Space     : the output takes about {} ({} of it empty tiles), its overviews need about {} for a while{}'.format(
+            gb(got['bytes']), gb(got['empty_bytes']), gb(got['temp_bytes']), '' if free is None else '; {} free'.format(gb(free * 1048576.0))))
+        for folder, need in ([(output_folder, got['bytes'] + got['temp_bytes'])] if same else
+                             [(output_folder, got['bytes']), (work_folder, got['temp_bytes'])]):
+            free = self._free_disk_mb(folder)
+            if free is None:
+                continue
+            if free * 1048576.0 < need * 0.85:
+                raise COGError('Not enough free space in {}: about {} needed, {} free.{}'.format(
+                    folder, gb(need), gb(free * 1048576.0),
+                    '' if sparse or got['empty_bytes'] < need * 0.2 else ' {} of that is for empty tiles: turn on "Sparse empty tiles" '
+                    'to leave them out.'.format(gb(got['empty_bytes']))))
+            if free * 1048576.0 < need * 1.15:
+                feedback.pushInfo('  WARNING: this may not fit: about {} needed in {}, {} free'.format(gb(need), folder, gb(free * 1048576.0)))
 
     def _write_parts(self, path, parts, options, sparse, feedback):
         """Write the COG with cog_parts.py. False when the COG driver has to do it."""

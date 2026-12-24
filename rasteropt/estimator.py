@@ -262,6 +262,47 @@ def _window(cx, cy, size, w, h):
     return [x, y, size_x, size_y]
 
 
+def _in_parts(ds, cfg):
+    """True when the writer puts the COG together from the parts that hold image (cog_parts.py)."""
+    from . import cog_clip, parts_size, reproject
+    return (mode_is_cog(cfg) and not cfg.get('pixel_size_enabled') and not cfg.get('mask_black') and not cfg.get('web_tiles')
+            and not reproject.wanted(cfg) and not (cfg.get('clip_enabled') and cfg.get('clip_all_touched'))
+            and ds.RasterXSize * ds.RasterYSize >= cog_clip.ClipMixin.PARTS_MIN_MP * 1e6 and parts_size.possible(ds))
+
+
+def _estimate_parts(path, ds, cfg, comp, blocksize, options, notes, t0):
+    """The estimate for an image that is written in parts, or None when the grid of samples has to do."""
+    from . import cog_clip, parts_size
+    vector = name = None
+    if cfg.get('clip_enabled') and (cfg.get('clip_path') or '').strip():
+        where, layer = (cfg.get('clip_where') or '').strip() or None, (cfg.get('clip_layer') or '').strip()
+        if not layer:
+            layers = gdal.OpenEx(cfg['clip_path'].strip(), gdal.OF_VECTOR)
+            layer = layers.GetLayer(0).GetName()
+            layers = None
+        vector = cog_clip.ClipMixin._vector_in_raster_crs(cfg['clip_path'].strip(), layer, where, ds.GetSpatialRef())
+        if vector is None:
+            return None
+        name = 'clip'
+    drv = gdal.GetDriverByName('GTiff').GetMetadataItem('DMD_CREATIONOPTIONLIST') or ''
+    try:
+        got = parts_size.before_run(ds, vector, name, None, bool(cfg.get('clip_crop', True)), blocksize, options, comp == 'JPEG',
+                                    overviews=bool(cfg.get('overviews', True)), sparse=bool(cfg.get('sparse_tiles')), zstd='ZSTD' in drv)
+    except ValueError as exc:
+        raise EstimateError(str(exc))
+    except Exception:
+        return None                     # the grid of samples still works
+    finally:
+        if vector:
+            gdal.Unlink(vector)
+    notes.append('{:.1f}% of the area holds image'.format(100.0 * got['image_px'] / float(ds.RasterXSize * ds.RasterYSize)))
+    est = got['bytes']
+    return dict(path=path, file=os.path.basename(path), codec=comp, est_bytes=est, max_z_error=None, low_bytes=got['low'],
+                high_bytes=got['high'], rel_range=round((got['high'] - est) / float(est), 4) if est else 0.0,
+                samples=got['samples'], tiles=got['tiles'], exact=False, full_bytes=est, overview_bytes=0,
+                empty_bytes=got['empty_bytes'], temp_bytes=got['temp_bytes'], seconds=round(time.time() - t0, 2), notes=notes)
+
+
 def estimate_raster(path, cfg):
     """Estimate the output size of one raster for the settings in ``cfg``."""
     return _direct_io(_estimate_raster)(path, cfg)
@@ -282,7 +323,8 @@ def _estimate_raster(path, cfg):
         raise EstimateError(str(exc))
     notes.extend(prepared)
     ds4, _note, _retagged = verify.apply_fourth_band(ready, cfg.get('fourth_band'))
-    ds = _transformed(ds4, cfg, notes)
+    in_parts = _in_parts(ds4, cfg)      # then the clip is not simulated with a warp, which takes minutes
+    ds = ds4 if in_parts else _transformed(ds4, cfg, notes)
     info = _describe(ds)
     w, h, nb, dtype = info['w'], info['h'], info['nb'], info['dtype']
     from .common import LERC_FAMILY, lerc_refusal, auto_overview_resampling, lossless_lerc_swap, max_error_setting, route_codec
@@ -328,6 +370,14 @@ def _estimate_raster(path, cfg):
         opts, kw = tile_encode_options(comp, level=level, predictor=pred, jpeg_quality=jq,
                                        max_z_error=mze, blocksize=bs, band_count=nb, alpha_last=alpha)
         overviews = bool(cfg.get('overviews', True))
+        if in_parts:
+            from .cog_options import cog_creation_options
+            got = _estimate_parts(path, ds4, cfg, comp, bs, cog_creation_options(
+                comp, predictor=pred, level=level, jpeg_quality=jq, max_z_error=mze, blocksize=bs, overviews='none'), notes, t0)
+            if got:
+                return got
+            ds = _transformed(ds4, cfg, notes)
+            w, h = ds.RasterXSize, ds.RasterYSize
     else:
         from .compress import build_creation_options
         opts, kw, _n = build_creation_options(

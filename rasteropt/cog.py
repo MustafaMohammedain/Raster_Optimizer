@@ -846,6 +846,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         parts = self._tl.parts if self._large_image(src_ds) and pyramid.possible(resampling) else None
 
         if build_ovr and parts and not self._cfg.get('web_tiles'):
+            self._check_space(src_ds, parts, cog_creation_options(
+                compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality, max_z_error=max_z_error, blocksize=blocksize,
+                overviews='none'), compress, blocksize, sparse_tiles, work_folder, output_folder, feedback)
             t0 = time.time()
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
             self._stage(feedback, 'Building overviews')

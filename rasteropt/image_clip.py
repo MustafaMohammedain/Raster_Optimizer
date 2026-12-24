@@ -343,20 +343,64 @@ def _vector_of(geom, wkt):
     return ds
 
 
+def survey(src, path, layer, where, window, filled=None, cancelled=lambda: False):
+    """Sort the windows of ``src`` without reading a pixel. Returns (_Grid, clip geometry or None, window size)."""
+    why = blocker(src)
+    if why:
+        raise NotPossible(why)
+    step = max(256, int(os.environ.get('RASTEROPT_MASK_WIN') or WINDOW)) // 256 * 256
+    whole = _union(path, layer, where) if path else None
+    grid = _Grid(src.GetGeoTransform(), whole, window, step, filled)
+    grid.run(cancelled)
+    return grid, whole, step
+
+
+class Cutter:
+    """Reads windows of an image, transparent outside the polygons, from any number of threads."""
+
+    def __init__(self, src, whole):
+        self.name, self.whole, self.gt, self.wkt = _source_name(src), whole, src.GetGeoTransform(), src.GetProjection()
+        self.kind, self.dtype = alpha_kind(src), src.GetRasterBand(1).DataType
+        self.bands = src.RasterCount + (self.kind != 'band')            # with the alpha band
+        self.local, self.opened, self.lock = threading.local(), [], threading.Lock()
+
+    def close(self):
+        self.opened.clear()
+        self.local = threading.local()
+
+    def read(self, a, b, c, d, cut=True):
+        """The window x a to c, y b to d as a dataset in memory, with its alpha band last."""
+        local = self.local
+        ds = getattr(local, 'ds', None)
+        if ds is None:                                                  # one handle and one set of polygons per thread
+            with self.lock:
+                ds, local.polygons = gdal.Open(self.name), _vector_of(self.whole, self.wkt) if self.whole is not None else None
+                self.opened.append((ds, local.polygons))
+            local.ds = ds
+        w, h, n, gt = c - a, d - b, self.bands, self.gt
+        colors = list(range(1, n))
+        m = gdal.GetDriverByName('MEM').Create('', w, h, n, self.dtype)
+        m.SetGeoTransform((gt[0] + a * gt[1], gt[1], 0.0, gt[3] + b * gt[5], 0.0, gt[5]))
+        m.SetProjection(self.wkt)
+        m.WriteRaster(0, 0, w, h, ds.ReadRaster(a, b, w, h, band_list=colors), band_list=colors)
+        if self.kind == 'solid':
+            m.GetRasterBand(n).Fill(255)
+        else:
+            alpha = ds.GetRasterBand(n) if self.kind == 'band' else ds.GetRasterBand(1).GetMaskBand()
+            m.GetRasterBand(n).WriteRaster(0, 0, w, h, alpha.ReadRaster(a, b, w, h))
+        if cut and gdal.Rasterize(m, local.polygons, options=gdal.RasterizeOptions(
+                burnValues=[0] * n, bands=list(range(1, n + 1)), inverse=True, layers=['clip'])) is None:
+            raise RuntimeError('cutting along the clip line returned nothing')
+        return m
+
+
 def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, cancelled=lambda: False,
          progress=lambda part: None, filled=None, threads=None):
     """Clip ``src`` to the polygons. ``window`` is the crop (x0, y0, x1, y1) in pixels, ``path`` a vector file in the
     raster's CRS, or None to only leave out the empty tiles. Returns (dataset, facts); ``tmp_path`` then holds the
     windows on the clip line. Raises NotPossible when the warp has to do it. After a cancel the dataset is None."""
-    why = blocker(src)
-    if why:
-        raise NotPossible(why)
     started = time.time()
-    step = max(256, int(os.environ.get('RASTEROPT_MASK_WIN') or WINDOW)) // 256 * 256
-    gt, wkt = src.GetGeoTransform(), src.GetProjection()
-    whole = _union(path, layer, where) if path else None
-    grid = _Grid(gt, whole, window, step, filled)
-    grid.run(cancelled)
+    grid, whole, step = survey(src, path, layer, where, window, filled, cancelled)
     if cancelled():
         return None, None
 
@@ -387,45 +431,24 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
              for b in [b0] + list(range((b0 // step + 1) * step, d, step))
              for a in [a0] + list(range((a0 // step + 1) * step, c, step))]
     tmp = None
-    name, threads = _source_name(src), max(1, threads or os.cpu_count() or 1)
-    mem = gdal.GetDriverByName('MEM')
+    threads = max(1, threads or os.cpu_count() or 1)
     if whole is not None:
         tmp = gdal.GetDriverByName('GTiff').Create(
             tmp_path, tw, th, n_out, dtype,
             ['TILED=YES', 'BLOCKXSIZE=256', 'BLOCKYSIZE=256', 'SPARSE_OK=TRUE', 'BIGTIFF=IF_SAFER',
              'NUM_THREADS={}'.format(threads)] + (['COMPRESS=ZSTD', 'ZSTD_LEVEL=1'] if zstd else ['COMPRESS=LZW']))
-    colors = list(range(1, n_color + 1))
-    local, opened, lock = threading.local(), [], threading.Lock()
+    cutter = Cutter(src, whole) if whole is not None else None
 
     def cut(spot):
-        ds = getattr(local, 'ds', None)
-        if ds is None:                                                  # one handle and one set of polygons per thread
-            with lock:
-                ds, local.polygons = gdal.Open(name), _vector_of(whole, wkt)
-                opened.append((ds, local.polygons))
-            local.ds = ds
-        (a, b, c, d, dx, dy), band = spot, ds.GetRasterBand(1)
-        w, h = c - a, d - b
-        m = mem.Create('', w, h, n_out, dtype)
-        m.SetGeoTransform((gt[0] + a * gt[1], gt[1], 0.0, gt[3] + b * gt[5], 0.0, gt[5]))
-        m.SetProjection(wkt)
-        m.WriteRaster(0, 0, w, h, ds.ReadRaster(a, b, w, h, band_list=colors), band_list=colors)
-        if kind == 'solid':
-            m.GetRasterBand(n_out).Fill(255)
-        else:
-            alpha = ds.GetRasterBand(n_out) if kind == 'band' else band.GetMaskBand()
-            m.GetRasterBand(n_out).WriteRaster(0, 0, w, h, alpha.ReadRaster(a, b, w, h))
-        if gdal.Rasterize(m, local.polygons, options=gdal.RasterizeOptions(
-                burnValues=[0] * n_out, bands=list(range(1, n_out + 1)), inverse=True, layers=['clip'])) is None:
-            raise RuntimeError('cutting along the clip line returned nothing')
-        return a + dx, b + dy, w, h, m.ReadRaster()
+        a, b, c, d, dx, dy = spot
+        return a + dx, b + dy, c - a, d - b, cutter.read(a, b, c, d).ReadRaster()
 
     for done, (a, b, w, h, data) in enumerate(several(cut, spots, threads, cancelled), 1):
         if not cancelled():
             tmp.WriteRaster(a, b, w, h, data)
         progress(done / float(len(spots)))
-    opened.clear()
-    local = None
+    if cutter:
+        cutter.close()
     if cancelled():
         tmp = None
         return None, None
@@ -454,6 +477,7 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
         meta = root.find("Metadata[@domain='IMAGE_STRUCTURE']")
         meta = ET.SubElement(root, 'Metadata', domain='IMAGE_STRUCTURE') if meta is None else meta
         ET.SubElement(meta, 'MDI', key='COMPRESSION').text = packed
+    name = cutter.name if cutter else _source_name(src)
     full = (src.RasterXSize, src.RasterYSize, type_name) + tuple(b1.GetBlockSize())
 
     def fill(into, corner, inside, line):

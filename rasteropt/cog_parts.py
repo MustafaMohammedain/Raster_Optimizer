@@ -115,17 +115,22 @@ class _Encoder:
         return self.local.ds
 
     def square(self, name, x, y, w, h):
-        shown = self.bands - 1 if self.as_mask else self.bands
-        mem = gdal.GetDriverByName('MEM').Create('', w, h, shown, self.dtype)
+        return self.encode(self._open(name) if name is not None else None, x, y, w, h)
+
+    def encode(self, ds, x, y, w, h, into=None):
+        """A small COG with a window of ``ds`` (None: empty), shrunk to ``into`` = (width, height) when given."""
+        shown, (across, down) = self.bands - 1 if self.as_mask else self.bands, into or (w, h)
+        shrink = dict(buf_xsize=across, buf_ysize=down, resample_alg=gdal.GRIORA_Average) if into else {}
+        mem = gdal.GetDriverByName('MEM').Create('', across, down, shown, self.dtype)
         for i in range(shown):
             mem.GetRasterBand(i + 1).SetColorInterpretation(self.colors[i])
-        if name is not None:
-            ds = self._open(name)
-            mem.WriteRaster(0, 0, w, h, ds.ReadRaster(x, y, w, h, band_list=list(range(1, shown + 1))))
+        if ds is not None:
+            mem.WriteRaster(0, 0, across, down, ds.ReadRaster(x, y, w, h, band_list=list(range(1, shown + 1)), **shrink))
         if self.as_mask:
             mem.CreateMaskBand(gdal.GMF_PER_DATASET)
-            if name is not None:
-                mem.GetRasterBand(1).GetMaskBand().WriteRaster(0, 0, w, h, ds.GetRasterBand(self.bands).ReadRaster(x, y, w, h))
+            if ds is not None:
+                mem.GetRasterBand(1).GetMaskBand().WriteRaster(
+                    0, 0, across, down, ds.GetRasterBand(self.bands).ReadRaster(x, y, w, h, **shrink))
         path = '/vsimem/ro_square_{}.tif'.format(uuid.uuid4().hex)
         try:
             if gdal.GetDriverByName('COG').CreateCopy(path, mem, options=self.options) is None:

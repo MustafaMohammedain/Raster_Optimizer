@@ -192,6 +192,39 @@ class ImagePartsTests(unittest.TestCase):
                 if row["source"] == "rgba.tif" and row["codec"] != "ZSTD":      # its tiles are the largest
                     self.assertGreater(row["empty"], 0)
 
+    def test_size_and_space_are_known_before_the_long_steps(self):
+        clip = ("--clip", os.path.join(self.tmp, "two.gpkg"))
+        made, log = self.convert("rgba.tif", "-c", "DEFLATE", *clip)
+        self.assertRegex(log, r"Space     : the output takes about [\d.]+ [GM]B \([\d.]+ [GM]B of it empty tiles\)")
+        self.assertLess(log.index("Space     : "), log.index("Pyramid   : "))
+        code = ("import json, sys\nfrom osgeo import gdal\ngdal.UseExceptions()\n"
+                "from rasteropt import cog_clip, cog_parts, estimator, image_clip, parts_size, pyramid, verify, prepare, cog_plan, cog_helpers\n"
+                "for m in (cog_clip, cog_parts, estimator, image_clip, parts_size, pyramid, verify, prepare, cog_plan, cog_helpers): m.gdal = gdal\n"
+                "cog_clip.ClipMixin.PARTS_MIN_MP = 0\n"
+                "print(json.dumps(estimator.estimate_raster(sys.argv[1], dict(mode='cog', compression='DEFLATE', clip_enabled=True, "
+                "clip_path=sys.argv[2]))))")
+        run = subprocess.run([self.eng["python"], "-c", code, os.path.join(self.tmp, "rgba.tif"), clip[1]], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR)), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+        real = os.path.getsize(made)
+        self.assertLess(abs(got["est_bytes"] - real), real * 0.25, (got, real))     # 5 % on a real one
+        self.assertGreater(got["temp_bytes"], 0)
+
+    def test_a_full_drive_stops_the_run_early(self):
+        code = ("from rasteropt import cog_helpers\nfrom rasteropt.cog_base import COGError\nimport sys\n"
+                "from osgeo import gdal\ngdal.UseExceptions()\n"
+                "from rasteropt import cog_parts, image_clip, parts_size, pyramid\n"
+                "for m in (cog_parts, image_clip, parts_size, pyramid): m.gdal = gdal\n"
+                "h = cog_helpers.HelperMixin(); h._free_disk_mb = lambda f: 0.1; h._zstd_available = lambda: False\n"
+                "said = []; note = type('N', (), dict(pushInfo=lambda s, t: said.append(t)))()\nds = gdal.Open(sys.argv[1])\n"
+                "rects = [(0, 0, ds.RasterXSize, ds.RasterYSize)]\n"
+                "try: h._check_space(ds, dict(rects=rects), ['COMPRESS=DEFLATE', 'BLOCKSIZE=512'], 'DEFLATE', 512, False, sys.argv[2], sys.argv[2], note)\n"
+                "except COGError as exc: print('stopped:', exc)")
+        run = subprocess.run([self.eng["python"], "-c", code, os.path.join(self.tmp, "rgba.tif"), self.tmp], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR)), timeout=300)
+        self.assertIn("stopped: Not enough free space in", run.stdout, run.stderr)
+
     def test_empty_tiles_left_out(self):
         clip = ("--clip", os.path.join(self.tmp, "two.gpkg"))
         full, _log = self.convert("rgba.tif", "-c", "JPEG", *clip)
