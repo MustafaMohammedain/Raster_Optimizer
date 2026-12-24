@@ -8,7 +8,7 @@ import time
 
 from . import cog_parts, pyramid
 from .cog_base import COGError
-from .common import file_size_bytes
+from .common import TEMP_MARKERS, drive_kind, file_size_bytes
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -103,6 +103,42 @@ class HelperMixin:
                             'Preparing COG write')
             return self._progress_cb(complete, message, feedback)
         return cb
+
+    def _work_folder(self, output_folder, need_mb, feedback):
+        """Where the temporary rasters of one file go: the folder set by the user, else a local one when the output is
+        on a network drive and there is room for ``need_mb``, else next to the output."""
+        chosen = (self._cfg.get('temp_folder') or '').strip()
+        if not chosen and drive_kind(output_folder) != 'network':
+            return output_folder
+        folder = os.path.normpath(chosen) if chosen else os.path.join(tempfile.gettempdir(), 'raster_optimizer')
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as exc:
+            if chosen:
+                raise COGError('The temporary folder cannot be used: {}'.format(exc))
+            return output_folder
+        self._remove_leftovers(folder)
+        if chosen:
+            feedback.pushInfo('  Temporary : {}'.format(folder))
+            return folder
+        free = self._free_disk_mb(folder)
+        if drive_kind(folder) == 'network' or free is None or free < need_mb + 5120:
+            feedback.pushInfo('  Temporary : next to the output, on the network drive ({:.0f} MB free on the local drive, up to {:.0f} MB '
+                              'may be needed)'.format(free or 0, need_mb))
+            return output_folder
+        feedback.pushInfo('  Temporary : {} (the output is on a network drive)'.format(folder))
+        return folder
+
+    @staticmethod
+    def _remove_leftovers(folder, days=2):
+        """Delete temporary rasters that a run ended by force left in a folder of temporary files."""
+        try:
+            for name in os.listdir(folder):
+                path = os.path.join(folder, name)
+                if any(name.startswith(m) for m in TEMP_MARKERS if m.startswith('~')) and time.time() - os.path.getmtime(path) > days * 86400:
+                    os.remove(path)
+        except OSError:
+            pass
 
     def _write_parts(self, path, parts, options, sparse, feedback):
         """Write the COG with cog_parts.py. False when the COG driver has to do it."""

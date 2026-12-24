@@ -696,6 +696,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 'Use DEFLATE, ZSTD or LZW (lossless).'.format(compress, 'palette' if pal else '1-bit'))
 
         # ── free disk space check (before the clip writes its temp file) ─────────────────────────────────────────────
+        makes_temp = clip or mask_black or active_resample
+        work_folder = (self._work_folder(output_folder, src_mb, feedback)
+                       if makes_temp or reproject.wanted(self._cfg) or self._large_image(src_ds) else output_folder)
         free_mb = self._free_disk_mb(output_folder)
         needed_mb = src_mb
         if free_mb is not None:
@@ -705,7 +708,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                      if active_resample else 1.0)
             est_src_mb = src_mb * scale
             needed_mb = est_src_mb if compress not in LOSSY else est_src_mb * 0.5
-            if clip or mask_black or active_resample:
+            if makes_temp and work_folder == output_folder:
                 needed_mb += est_src_mb  # temporary warped copy
             if free_mb < needed_mb:
                 feedback.pushInfo(
@@ -730,7 +733,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 stage_lbl, tkey = 'Masking black border', 'mask'
             self._stage(feedback, stage_lbl)
             src_ds, tmp = self._make_clip(
-                src_ds, clip, compress, thread_val, output_folder, feedback,
+                src_ds, clip, compress, thread_val, work_folder, feedback,
                 mask_black, active_resample)
             self._tl.tmps.append(tmp)
             cleanup.append(tmp)
@@ -762,7 +765,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                   'used as transparency here. If it is data (e.g. NIR), set the 4th band to data.'.format(
                                       n_bands, alpha_detail))
             alg = plan.kw.pop('resampleAlg')
-            src_ds, tmp = self._warp_tmp(src_ds, compress, thread_val, output_folder, feedback, plan.kw, [],
+            src_ds, tmp = self._warp_tmp(src_ds, compress, thread_val, work_folder, feedback, plan.kw, [],
                                          plan.notes[0], 'Reproject', resample_alg=alg)
             src_ds = plan.finish(src_ds)
             nodata_masked = nodata_masked or bool(plan.bands_to_mask)
@@ -846,7 +849,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             t0 = time.time()
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
             self._stage(feedback, 'Building overviews')
-            write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, output_folder,
+            write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, work_folder,
                                           cleanup, feedback)
             use_force = write_src is not None
             timings['ovr'] = time.time() - t0

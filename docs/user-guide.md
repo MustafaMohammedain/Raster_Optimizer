@@ -399,7 +399,8 @@ say why. The other outputs were checked and saved.
 
 **A file named `.<name>.ro_tmp_….tif`, `.<name>.rc_tmp_….tif` or `~cog_clip_….tif` is in the output
 folder.** It is a temporary file of a batch whose engine was ended with **Force stop** or did not
-finish. It is safe to delete, and folder scans ignore it.
+finish. It is safe to delete, and folder scans ignore it. When the output is on a network drive, the
+`~cog_clip_` files are in the folder `raster_optimizer` of the Windows temporary folder instead.
 
 **The list from last time is missing.** The list is kept per app address. If port 8771 was busy when
 the app started, it ran on another port and could not see the saved list. The list comes back the
