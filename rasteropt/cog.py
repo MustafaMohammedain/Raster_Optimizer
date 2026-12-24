@@ -1010,7 +1010,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # (output is identical) but needs ~1/3 of the raw raster size on disk,
         # so only when it fits.  Above STREAM_RAW_MB it is no faster or slower
         # (32-thread workstation, 93k-wide ortho: 43 s vs 37 s LZW), so big
-        # rasters keep GDAL's LZW staging.
+        # rasters keep GDAL's LZW staging.  Never with a transparency mask (JPEG
+        # from RGBA, internal masks): uncompressed, GDAL 3.13 counts dark, barely
+        # covered edge pixels as image from the second level on (12 % of the edge).
         set_cfg = getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)
         tmp_none = False
         if build_ovr and not use_force and free_mb is not None:
@@ -1018,8 +1020,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             raw_mb = width * height * n_bands * bps / 1048576.0
             tmp_mb = width * height * (n_bands + 1) * bps / 3.0 / 1048576.0
             reserve = needed_mb + tmp_mb * getattr(self, '_workers', 1) + 2048
-            if raw_mb > STREAM_RAW_MB:
-                feedback.pushInfo('  Overview staging: LZW (large raster)')
+            flags = src_ds.GetRasterBand(1).GetMaskFlags()
+            with_mask = flags & gdal.GMF_PER_DATASET and (compress == 'JPEG' or not flags & gdal.GMF_ALPHA)
+            if raw_mb > STREAM_RAW_MB or with_mask:
+                feedback.pushInfo('  Overview staging: LZW ({})'.format('transparency mask' if with_mask else 'large raster'))
             else:
                 tmp_none = free_mb > reserve
                 feedback.pushInfo('  Overview staging: {}'.format(

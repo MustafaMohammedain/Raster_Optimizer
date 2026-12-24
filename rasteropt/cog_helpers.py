@@ -208,7 +208,7 @@ class HelperMixin:
         try:
             xml = src_ds.GetMetadata('xml:VRT')[0]
             made = pyramid.build(xml, w, h, n, dtype, parts['rects'], blocksize, resampling, prefix, threads=threads,
-                                 zstd=self._zstd_available(), cancelled=feedback.isCanceled,
+                                 zstd=self._zstd_available(), on_off=compress == 'JPEG', cancelled=feedback.isCanceled,
                                  progress=lambda part: self._progress_cb(part, '', feedback))
             if made is None:
                 raise COGError('Cancelled by user while building overviews.')

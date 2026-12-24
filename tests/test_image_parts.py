@@ -109,6 +109,95 @@ for source, clip in (('rgba.tif', 'two.gpkg'), ('deg.tif', None)):
         print(json.dumps(dict(source=source, codec=codec, same=open(a, 'rb').read() == open(b, 'rb').read(), empty=got['empty'])))
 """
 
+OVERVIEWS = r"""
+import sys, json, os
+import numpy as np
+from osgeo import gdal, ogr
+gdal.UseExceptions()
+from rasteropt import image_clip, pyramid
+image_clip.gdal = pyramid.gdal = gdal
+folder, side = sys.argv[1], 4097
+yy, xx = np.mgrid[:side, :side]
+noise = np.random.default_rng(3).normal(0, 14, (side, side))
+image = np.stack([(110 + 30 * np.sin(xx / 37.0) + noise + k).clip(60, 235) for k in (15, 8, -20)]).astype('u1')
+seen = (xx * .93 + yy * .37 > 900) & ~((abs(xx - 2600 - .4 * (yy - 1900)) < 330) & (abs(yy - 1900 + .3 * (xx - 2600)) < 210))
+image *= seen
+def source(name, overviews):
+    ds = gdal.GetDriverByName('GTiff').Create(name, side, side, 4, 1, ['TILED=YES', 'COMPRESS=DEFLATE', 'ALPHA=YES', 'PHOTOMETRIC=RGB'])
+    ds.SetGeoTransform((0, 1, 0, 0, 0, -1))
+    ds.WriteArray(np.concatenate([image, (seen * 255).astype('u1')[None]]))
+    ds = None
+    if overviews:
+        gdal.Open(name, gdal.GA_Update).BuildOverviews('AVERAGE', [2, 4, 8])
+corners = [(1500, 90), (3900, 700), (3300, 3950), (1200, 3600), (1500, 90)]
+polygon = 'POLYGON((' + ','.join('%d %d' % (x, -y) for x, y in corners) + '))'
+out = {}
+for flat in (1, 10 ** 9):
+    image_clip.FLAT, image_clip.ROOT = flat, 8                   # grouped, and all parts in one list
+    levels = {}
+    for overviews in (False, True):                             # GDAL reads a source with overviews in another way
+        name = folder + '/own%d.tif' % overviews
+        source(name, overviews)
+        src = gdal.Open(name)
+        clip = folder + '/line.gpkg'
+        if not os.path.exists(clip):
+            v = gdal.GetDriverByName('GPKG').Create(clip, 0, 0, 0, gdal.GDT_Unknown)
+            layer = v.CreateLayer('clip', src.GetSpatialRef(), ogr.wkbPolygon)
+            f = ogr.Feature(layer.GetLayerDefn())
+            f.SetGeometry(ogr.CreateGeometryFromWkt(polygon))
+            layer.CreateFeature(f)
+            f = layer = v = None
+        ds, facts = image_clip.clip(src, clip, 'clip', None, (1200, 90, 3900, 3950), folder + '/cut.tif', zstd=False)
+        w, h = ds.RasterXSize, ds.RasterYSize
+        files = pyramid.build(ds.GetMetadata('xml:VRT')[0], w, h, 4, 1, facts['rects'], 256, 'LANCZOS', folder + '/v', zstd=False)
+        levels[overviews] = [gdal.Open(f).ReadAsArray() for f in files]
+    out['same with and without overviews %d' % flat] = all((a == b).all() for a, b in zip(levels[False], levels[True]))
+    checked = levels[True] if flat == 1 else checked + levels[True]
+shape = ogr.CreateGeometryFromWkt(polygon)
+stray = dark = edge = 0
+for a in checked:
+    size = w / a.shape[2]
+    m = gdal.GetDriverByName('MEM').Create('', a.shape[2], a.shape[1], 1)
+    m.SetGeoTransform((1200, w / a.shape[2], 0, -90, 0, -h / a.shape[1]))
+    grown = image_clip._vector_of(shape.Buffer(3 * size), '')
+    gdal.Rasterize(m, grown, options=gdal.RasterizeOptions(burnValues=[1], layers=['clip'], allTouched=True))
+    visible = a[3] > 0
+    stray += int((visible & (m.ReadAsArray() == 0)).sum())
+    inner = visible.copy()
+    for shift in (1, -1):
+        for axis in (0, 1):
+            inner &= np.roll(visible, shift, axis)
+    edge += int((visible & ~inner).sum())
+    dark += int((a[0][visible & ~inner] < 40).sum())
+out.update(stray=stray, dark=dark, edge=edge)
+if int(gdal.VersionInfo()) >= 3130000:                          # older ones make dark edges themselves
+    gdal.GetDriverByName('COG').CreateCopy(folder + '/gdal.tif', gdal.GetDriverByName('MEM').CreateCopy('', ds),
+                                           options=['COMPRESS=DEFLATE', 'BLOCKSIZE=256', 'OVERVIEW_RESAMPLING=LANCZOS'])
+    theirs = gdal.Open(folder + '/gdal.tif')
+    out['as GDAL makes them'] = all((np.stack([theirs.GetRasterBand(b).GetOverview(k).ReadAsArray() for b in (1, 2, 3, 4)]) == a).all()
+                                    for k, a in enumerate(levels[True]))
+print(json.dumps(out))
+"""
+
+DARK = r"""
+import sys
+import numpy as np
+from osgeo import gdal
+gdal.UseExceptions()
+ds = gdal.Open(sys.argv[1])
+dark = edge = 0
+for k in range(ds.GetRasterBand(1).GetOverviewCount()):
+    band = ds.GetRasterBand(1).GetOverview(k)
+    visible, red = band.GetMaskBand().ReadAsArray() > 0, band.ReadAsArray()
+    inner = visible.copy()
+    for shift in (1, -1):
+        for axis in (0, 1):
+            inner &= np.roll(visible, shift, axis)
+    edge += int((visible & ~inner).sum())
+    dark += int((red[visible & ~inner] < 40).sum())
+print(dark, edge)
+"""
+
 
 class ImagePartsTests(unittest.TestCase):
     @classmethod
@@ -191,6 +280,28 @@ class ImagePartsTests(unittest.TestCase):
                 self.assertTrue(row["same"])
                 if row["source"] == "rgba.tif" and row["codec"] != "ZSTD":      # its tiles are the largest
                     self.assertGreater(row["empty"], 0)
+
+    def test_overviews_at_the_edges(self):
+        """No black dashes next to the clip line and no black edge, also when the source has overviews of its own."""
+        folder = tempfile.mkdtemp(dir=self.tmp)
+        run = subprocess.run([self.eng["python"], "-c", OVERVIEWS, folder], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR), RASTEROPT_MASK_WIN="256"), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+        self.assertGreater(got["edge"], 5000)
+        self.assertEqual(got["stray"], 0, "opaque pixels outside the clip")
+        self.assertLess(got["dark"], got["edge"] * 0.005, "dark pixels along the edge")
+        for name, value in got.items():
+            if isinstance(value, bool):
+                self.assertTrue(value, name)
+        if "as GDAL makes them" not in got:
+            return                                              # before 3.13, GDAL itself makes dark edges in JPEG overviews
+        # a small one, which the COG driver writes: its temporary overviews must not be uncompressed
+        made, log = self.convert(os.path.join(folder, "own0.tif"), "-c", "JPEG", "--clip", os.path.join(folder, "line.gpkg"), plain=True)
+        self.assertIn("LZW (transparency mask)", log)
+        run = subprocess.run([self.eng["python"], "-c", DARK, made], capture_output=True, text=True, env=self.env, timeout=120)
+        dark, edge = map(int, run.stdout.split())
+        self.assertLess(dark, edge * 0.005)
 
     def test_size_and_space_are_known_before_the_long_steps(self):
         clip = ("--clip", os.path.join(self.tmp, "two.gpkg"))
