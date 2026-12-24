@@ -3,8 +3,11 @@
 
 Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.worker``."""
 import os
+import tempfile
 import time
 
+from . import pyramid
+from .cog_base import COGError
 from .common import file_size_bytes
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
@@ -100,6 +103,38 @@ class HelperMixin:
                             'Preparing COG write')
             return self._progress_cb(complete, message, feedback)
         return cb
+
+    def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback):
+        """Build the overviews with pyramid.py. Returns the dataset to write, or None to let the COG driver do it."""
+        threads = 1 if str(thread_val) == '1' else os.cpu_count() or 1
+        threads = max(1, min(threads, 64, int((getattr(self, '_avail_mb', None) or 4096) // 400)))
+        fd, prefix = tempfile.mkstemp(prefix='~cog_clip_', suffix='_level', dir=output_folder)
+        os.close(fd)
+        os.remove(prefix)
+        w, h, n = src_ds.RasterXSize, src_ds.RasterYSize, src_ds.RasterCount
+        sizes = pyramid.level_sizes(w, h, blocksize)
+        files = ['{}{}.tif'.format(prefix, i + 1) for i in range(len(sizes))]
+        self._tl.tmps += files
+        cleanup += files
+        dtype = src_ds.GetRasterBand(1).DataType
+        try:
+            xml = src_ds.GetMetadata('xml:VRT')[0]
+            made = pyramid.build(xml, w, h, n, dtype, parts['rects'], blocksize, resampling, prefix, threads=threads,
+                                 zstd=self._zstd_available(), cancelled=feedback.isCanceled,
+                                 progress=lambda part: self._progress_cb(part, '', feedback))
+            if made is None:
+                raise COGError('Cancelled by user while building overviews.')
+            xml, _helpers = pyramid.attach(xml, made, sizes, n, gdal.GetDataTypeName(dtype), compress == 'JPEG',
+                                           '/vsimem/' + os.path.basename(prefix))
+            out = gdal.Open(xml)
+        except COGError:
+            raise
+        except Exception as exc:
+            feedback.pushInfo('  Pyramid   : left to GDAL ({})'.format(exc))
+            return None
+        feedback.pushInfo('  Pyramid   : {} levels, only where there is image, {} windows at a time, {:.0f} MB temporary'.format(
+            len(made), threads, sum(self._file_mb(f) for f in made)))
+        return out
 
     @staticmethod
     def _progress_cb(complete, message, feedback):

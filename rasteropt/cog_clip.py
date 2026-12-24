@@ -7,8 +7,9 @@ import tempfile
 import time
 import uuid
 
-from . import verify
+from . import image_clip, verify
 from .cog_base import LOSSY, COGError
+from .common import _log
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -169,7 +170,43 @@ class ClipMixin:
         if mask_black and mode != 'alpha':
             feedback.pushInfo('  NOTE: black border mask needs transparency - using an alpha band instead of NoData')
             mode = 'alpha'
+        # What both fast clips need: no new pixel size, no black-border mask, a north-up grid, all-touched off.
+        # A clip layer in another CRS is copied into the raster's CRS first.
+        why = []
+        if resample:
+            why.append('a new pixel size is set')
+        if mask_black:
+            why.append('the black-border mask is on')
+        if clip['all_touched']:
+            why.append('"all touched" is on')
+        if gt[2] or gt[4] or px <= 0 or py <= 0:
+            why.append('the raster grid is rotated or not north-up')
+        if os.environ.get('RASTEROPT_FAST_CLIP', '1') == '0':
+            why.append('RASTEROPT_FAST_CLIP=0')
+
+        def fast(run):
+            """Call ``run(path, layer, where)`` with the clip layer in the raster's CRS; None when it did not work."""
+            if ct is None:
+                return run(path, layer_name, clip['where'])
+            t_v = time.time()
+            copy = self._vector_in_raster_crs(path, layer_name, clip['where'], r_srs)
+            if copy is None:
+                why.append('the clip layer could not be copied into the raster CRS')
+                return None
+            feedback.pushInfo('  Clip CRS  : clip layer copied into the raster CRS ({})'.format(
+                self._fmt_time(time.time() - t_v)))
+            try:
+                return run(copy, 'clip', None)
+            finally:
+                gdal.Unlink(copy)
+
         if mode == 'alpha':
+            if not why:
+                done = fast(lambda *vector: self._clip_image(src_ds, vector, (c0, r0, c1, r1), output_folder, feedback,
+                                                             n_poly, layer_name, why))
+                if done is not None:
+                    return done
+            feedback.pushInfo('  Clip way  : standard warp, because ' + '; '.join(why))
             opts['dstAlpha'] = True
             if last_alpha:
                 opts['srcAlpha'] = True
@@ -197,42 +234,15 @@ class ClipMixin:
             # Fast path: crop once to an uncompressed tiled temp file, then write NoData outside
             # the polygons in place - no warp. Same grid, same pixels except where a pixel centre
             # lies exactly on the clip line (20 of 214 million in the test below).
-            # The fast path needs: no new pixel size, no black-border mask, a north-up grid, the same
-            # NoData, all-touched off. A clip layer in another CRS is copied into the raster's CRS first.
-            why = []
-            if resample:
-                why.append('a new pixel size is set')
-            if mask_black:
-                why.append('the black-border mask is on')
-            if clip['all_touched']:
-                why.append('"all touched" is on')
-            if gt[2] or gt[4] or px <= 0 or py <= 0:
-                why.append('the raster grid is rotated or not north-up')
+            # It also needs the same NoData.
             if not (src_nd is None or src_nd == nd or (src_nd != src_nd and nd != nd)):
                 why.append('the output NoData ({}) differs from the source NoData ({})'.format(nd, src_nd))
-            if os.environ.get('RASTEROPT_FAST_CLIP', '1') == '0':
-                why.append('RASTEROPT_FAST_CLIP=0')
             if not why:
-                vec_path, vec_layer, vec_where, vec_tmp = path, layer_name, clip['where'], None
-                if ct is not None:
-                    t_v = time.time()
-                    vec_tmp = self._vector_in_raster_crs(path, layer_name, clip['where'], r_srs)
-                    if vec_tmp is None:
-                        why.append('the clip layer could not be copied into the raster CRS')
-                    else:
-                        vec_path, vec_layer, vec_where = vec_tmp, 'clip', None
-                        feedback.pushInfo('  Clip CRS  : clip layer copied into the raster CRS ({})'.format(
-                            self._fmt_time(time.time() - t_v)))
-                if not why:
-                    try:
-                        done = self._crop_and_mask(src_ds, vec_path, vec_layer, vec_where, (c0, r0, c1, r1), nd,
-                                                   output_folder, feedback, n_poly, layer_label=layer_name)
-                    finally:
-                        if vec_tmp:
-                            gdal.Unlink(vec_tmp)
-                    if done is not None:
-                        return done
-                    why.append('the fast clip did not finish (see above)')
+                done = fast(lambda *vector: self._crop_and_mask(
+                    src_ds, *vector, (c0, r0, c1, r1), nd, output_folder, feedback, n_poly, layer_label=layer_name))
+                if done is not None:
+                    return done
+                why = why or ['the fast clip did not finish (see above)']
             feedback.pushInfo('  Clip way  : standard warp, because ' + '; '.join(why))
 
         res_txt = (', resample -> {:g} ({})'.format(resample['pixel_size'], resample['note'])
@@ -241,6 +251,70 @@ class ClipMixin:
                               'Clipping  : {} polygon(s) from "{}", outside {}{}...'.format(
                                   n_poly, layer_name, outside, res_txt),
                               'Clip', resample_alg=resample_alg)
+
+    def _clip_image(self, src_ds, vector, window, output_folder, feedback, n_poly, layer_label, why):
+        """Clip an image with transparency by rewriting only the clip line (image_clip.py). Returns (dataset,
+        tmp_path), or None after adding the reason to ``why``."""
+        fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
+        os.close(fd)
+        os.remove(tmp_path)
+        out = None
+        feedback.pushInfo('  Clipping  : {} polygon(s) from "{}", outside transparent (fast: only the clip line is '
+                          'rewritten)...'.format(n_poly, layer_label))
+        try:
+            out, facts = image_clip.clip(
+                src_ds, *vector, window, tmp_path, zstd=self._zstd_available(), free_mb=self._free_disk_mb(output_folder),
+                cancelled=feedback.isCanceled, progress=lambda part: self._progress_cb(part, '', feedback),
+                filled=image_clip.Filled(src_ds, feedback.isCanceled))
+        except image_clip.NotPossible as exc:
+            why.append(str(exc))
+        except Exception as exc:
+            why.append('the fast clip failed ({})'.format(exc))
+        if out is None:
+            self._remove_all([tmp_path], None)
+            if feedback.isCanceled():
+                raise COGError('Cancelled by user during clip.')
+            return None
+        share = 100.0 / facts['total']
+        feedback.pushInfo('  Clip line : {:,} windows rewritten ({:.1f}% of the pixels, {:.0f} MB temporary), {:.1f}% read from the '
+                          'source, {:.1f}% outside or empty and skipped'.format(
+                              facts['windows'], facts['line'] * share, self._file_mb(tmp_path), facts['inside'] * share,
+                              (facts['outside'] + facts['empty']) * share))
+        self._tl.parts = facts
+        feedback.pushInfo('  {:<10}: -> {}x{} px, {} bands'.format(
+            'Clip', out.RasterXSize, out.RasterYSize, out.RasterCount))
+        return out, tmp_path
+
+    # From here on the parts of an image are read one by one and its pyramid is built by pyramid.py; below it GDAL
+    # needs seconds either way. RASTEROPT_PARTS_MIN_MP is for tests.
+    PARTS_MIN_MP = 500
+
+    def _large_image(self, ds):
+        """True for an image with an alpha band that is worth reading in parts."""
+        try:
+            least = float(os.environ.get('RASTEROPT_PARTS_MIN_MP', self.PARTS_MIN_MP))
+        except ValueError:
+            least = self.PARTS_MIN_MP
+        return (ds.RasterXSize * ds.RasterYSize >= least * 1e6 and ds.RasterCount in (2, 4)
+                and image_clip.alpha_kind(ds) == 'band' and image_clip.blocker(ds) is None)
+
+    def _skip_empty(self, src_ds, feedback):
+        """Without a clip: the same image without its empty tiles, or None when that does not work here."""
+        t0 = time.time()
+        try:
+            filled = image_clip.Filled(src_ds, feedback.isCanceled)
+            out, facts = image_clip.clip(src_ds, None, None, None, (0, 0, src_ds.RasterXSize, src_ds.RasterYSize), None,
+                                         cancelled=feedback.isCanceled, filled=filled)
+        except Exception as exc:
+            feedback.pushInfo('  Empty     : the image is read as a whole ({})'.format(exc))
+            return None
+        if out is None:
+            raise COGError('Cancelled by user while looking for empty tiles.')
+        if filled.found:
+            feedback.pushInfo('  Empty     : {:.1f}% of the image is empty and skipped ({})'.format(
+                100.0 * facts['empty'] / facts['total'], self._fmt_time(time.time() - t0)))
+        self._tl.parts = facts
+        return out
 
     def _warp_tmp(self, src_ds, compress, thread_val, output_folder, feedback,
                   opts, warp_opts, intro, what, resample_alg='near'):
@@ -482,6 +556,17 @@ class ClipMixin:
             strip()
         dst = '/vsimem/rasteropt_clip_{}.gpkg'.format(uuid.uuid4().hex)
         opts = dict(format='GPKG', layers=[layer], layerName='clip', dstSRS=srs.ExportToWkt(), reproject=True)
+        # A straight edge in one CRS is a curve in another: a 6 km edge from UTM to longitude/latitude is off by
+        # 0.3 m in the middle, 20 pixels of a 1.4 cm orthomosaic. Points are added along the edges first.
+        try:
+            vds = gdal.OpenEx(path, gdal.OF_VECTOR)
+            e = vds.GetLayerByName(layer).GetExtent()
+            span = max(e[1] - e[0], e[3] - e[2])
+            if span > 0:
+                opts['segmentizeMaxDist'] = span / 1000.0
+            vds = None
+        except Exception as exc:
+            _log.debug('clip edges kept as they are: %s', exc)
         if where:
             opts['where'] = where
         try:

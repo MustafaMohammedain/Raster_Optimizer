@@ -1,0 +1,168 @@
+"""Large images are read in parts: only the clip line is rewritten, empty tiles are left out, and the pyramid is built
+where there is image. The result must be the picture that the plain route (warp, GDAL's own pyramid) gives.
+
+Runs the real engine subprocess; skipped without GDAL.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_DIR))
+
+from rasteropt import engine  # noqa: E402
+
+MAKE = r"""
+import sys, random
+from osgeo import gdal, ogr, osr
+gdal.UseExceptions(); ogr.UseExceptions()
+D = sys.argv[1]
+def srs(e):
+    s = osr.SpatialReference(); s.ImportFromEPSG(e); s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER); return s
+def image(name, bands, gt, epsg, options, N=2048, mask=False):
+    d = gdal.GetDriverByName('GTiff').Create(D + name, N, N, bands, gdal.GDT_Byte, ['TILED=YES', 'BLOCKXSIZE=256',
+                                             'BLOCKYSIZE=256', 'PHOTOMETRIC=RGB'] + (['ALPHA=YES'] if bands == 4 else []) + options)
+    d.SetProjection(srs(epsg).ExportToWkt()); d.SetGeoTransform(gt)
+    rnd = random.Random(4)
+    # image along the diagonal only; every other tile is blank, white under full transparency
+    for y in range(0, N, 256):
+        for x in range(0, N, 256):
+            blank = abs(x - y) > 512 and not mask
+            for b in (1, 2, 3):
+                base = rnd.randrange(40, 200)
+                row = b'\xff' * 65536 if blank else bytes((base + (i % 256) // 8 + (i // 256) // 8 + b) % 256 for i in range(65536))
+                d.GetRasterBand(b).WriteRaster(x, y, 256, 256, row)
+            if bands == 4:
+                d.GetRasterBand(4).WriteRaster(x, y, 256, 256, (b'\0' if blank else b'\xff') * 65536)
+    if mask:
+        gdal.SetConfigOption('GDAL_TIFF_INTERNAL_MASK', 'YES'); d.CreateMaskBand(gdal.GMF_PER_DATASET)
+        d.GetRasterBand(1).GetMaskBand().Fill(255); d.GetRasterBand(1).GetMaskBand().WriteRaster(900, 900, 200, 200, b'\0' * 40000)
+    d = None
+def layer(name, epsg, polygons):
+    v = ogr.GetDriverByName('GPKG').CreateDataSource(D + name); l = v.CreateLayer('aoi', srs(epsg), ogr.wkbPolygon)
+    for pts in polygons:
+        f = ogr.Feature(l.GetLayerDefn())
+        f.SetGeometry(ogr.CreateGeometryFromWkt('POLYGON((' + ','.join('%r %r' % p for p in pts + pts[:1]) + '))')); l.CreateFeature(f)
+    v = None
+utm = (500000, .05, 0, 2600000, 0, -.05)
+at = lambda x, y: (utm[0] + x * utm[1], utm[3] + y * utm[5])
+image('/rgba.tif', 4, utm, 32640, ['COMPRESS=DEFLATE'])
+image('/mask.tif', 3, utm, 32640, ['COMPRESS=DEFLATE'], mask=True)
+layer('/two.gpkg', 32640, [[at(100.3, 150.2), at(1300.4, 90.7), at(1250.6, 1400.1), at(180.2, 1290.8)],
+                           [at(900.3, 1000.2), at(1950.4, 1020.7), at(1900.6, 1980.1), at(930.2, 1890.8)]])
+deg = (56.32, 2e-5, 0, 21.99, 0, -2e-5)                                 # 4 km wide: straight UTM edges are curves here
+image('/deg.tif', 4, deg, 4326, ['COMPRESS=DEFLATE'])
+ct = osr.CoordinateTransformation(srs(4326), srs(32640))
+layer('/far.gpkg', 32640, [[ct.TransformPoint(deg[0] + x * deg[1], deg[3] + y * deg[5])[:2]
+                            for x, y in ((90, 120), (1900, 200), (1850, 1930), (130, 1800))]])
+"""
+
+READ = r"""
+import sys, json
+from osgeo import gdal
+gdal.UseExceptions()
+def look(ds, level):
+    bands = [ds.GetRasterBand(i) for i in (1, 2, 3)]
+    if level: bands = [b.GetOverview(level - 1) for b in bands]
+    mask = bands[0].GetMaskBand().ReadRaster()
+    return bands[0].XSize, bands[0].YSize, mask, [b.ReadRaster() for b in bands]
+a, b = gdal.Open(sys.argv[1]), gdal.Open(sys.argv[2])
+out = dict(grid=a.GetGeoTransform() == b.GetGeoTransform(), levels=[a.GetRasterBand(1).GetOverviewCount(),
+           b.GetRasterBand(1).GetOverviewCount()], mask_levels=b.GetRasterBand(1).GetMaskBand().GetOverviewCount(), rows=[])
+for level in range(out['levels'][0] + 1):
+    (w, h, ma, ca), (w2, h2, mb, cb) = look(a, level), look(b, level)
+    seen = [i for i in range(len(ma)) if ma[i] and mb[i]] if (w, h) == (w2, h2) else []
+    out['rows'].append(dict(size=(w, h) == (w2, h2), seen=len(seen), mask=sum(1 for p, q in zip(ma, mb) if bool(p) != bool(q)),
+                            colour=sum(sum(1 for i in seen if p[i] != q[i]) for p, q in zip(ca, cb)),
+                            far=sum(sum(1 for i in seen if abs(p[i] - q[i]) > 24) for p, q in zip(ca, cb))))
+print(json.dumps(out))
+"""
+
+
+class ImagePartsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.eng = engine.find_best_engine()
+        if cls.eng is None:
+            raise unittest.SkipTest("No GDAL Python environment on this machine.")
+        cls.env = dict(cls.eng.get("env") or os.environ)
+        cls.tmp = tempfile.mkdtemp(prefix="ro_parts_")
+        subprocess.run([cls.eng["python"], "-c", MAKE, cls.tmp], check=True, env=cls.env, timeout=300)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def convert(self, source, *args, plain=False):
+        """Returns (output, log). ``plain``: the route without parts, to compare with."""
+        out = tempfile.mkdtemp(dir=self.tmp)
+        env = dict(os.environ, RASTEROPT_FAST_CLIP="0" if plain else "1", RASTEROPT_MASK_WIN="256",
+                   RASTEROPT_PARTS_MIN_MP="1e9" if plain else "0")
+        run = subprocess.run([sys.executable, "-m", "rasteropt", "--cli", "cog", os.path.join(self.tmp, source), "-o", out, *args],
+                             capture_output=True, text=True, cwd=str(PROJECT_DIR), env=env, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        files = os.listdir(out)
+        self.assertEqual(len(files), 1, files)                          # no temporary file is left behind
+        return os.path.join(out, files[0]), run.stdout
+
+    def compare(self, a, b):
+        run = subprocess.run([self.eng["python"], "-c", READ, a, b], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout.strip().splitlines()[-1])
+
+    def assert_same_picture(self, source, *args, edge=0):
+        plain, log = self.convert(source, *args, plain=True)
+        self.assertNotIn("Pyramid   :", log)
+        parts, log = self.convert(source, *args)
+        self.assertIn("Pyramid   : ", log)
+        self.assertNotIn("left to GDAL", log)
+        got = self.compare(plain, parts)
+        self.assertTrue(got["grid"])
+        self.assertEqual(got["levels"][0], got["levels"][1])
+        self.assertEqual(got["mask_levels"], got["levels"][1])
+        full = got["rows"][0]
+        self.assertGreater(full["seen"], 100000)
+        self.assertLessEqual(full["mask"], edge)
+        self.assertEqual(full["colour"], 0)
+        for row in got["rows"][1:3]:
+            self.assertTrue(row["size"])
+            self.assertLess(row["mask"], row["seen"] * 0.02, got)
+            # the pattern has hard edges on purpose; GDAL versions differ from each other there as well
+            self.assertLess(row["far"], row["seen"] * 0.04, got)
+        return log
+
+    def test_clip_gives_the_same_picture(self):
+        log = self.assert_same_picture("rgba.tif", "-c", "DEFLATE", "--clip", os.path.join(self.tmp, "two.gpkg"))
+        self.assertIn("only the clip line is rewritten", log)
+        self.assertNotIn("standard warp", log)
+
+    def test_clip_to_jpeg_keeps_the_transparency_in_every_level(self):
+        self.assert_same_picture("rgba.tif", "-c", "JPEG", "--clip", os.path.join(self.tmp, "two.gpkg"))
+
+    def test_clip_layer_in_another_crs_follows_the_curve(self):
+        # 1.8e6 visible pixels; a handful lie exactly on the clip line
+        self.assert_same_picture("deg.tif", "-c", "DEFLATE", "--clip", os.path.join(self.tmp, "far.gpkg"), edge=20)
+
+    def test_empty_tiles_are_skipped_without_a_clip(self):
+        log = self.assert_same_picture("rgba.tif", "-c", "JPEG")
+        self.assertRegex(log, r"Empty     : 4\d\.\d% of the image is empty and skipped")
+
+    def test_clip_keeps_holes_of_an_internal_mask(self):
+        out, log = self.convert("mask.tif", "-c", "DEFLATE", "--clip", os.path.join(self.tmp, "two.gpkg"))
+        self.assertIn("only the clip line is rewritten", log)
+        code = ("import sys\nfrom osgeo import gdal\nd = gdal.Open(sys.argv[1]); s = gdal.Open(sys.argv[2])\n"
+                "g, t = d.GetGeoTransform(), s.GetGeoTransform()\nm = d.GetRasterBand(1).GetMaskBand()\n"
+                "at = lambda x, y: m.ReadRaster(round((t[0] + x * t[1] - g[0]) / g[1]), round((t[3] + y * t[5] - g[3]) / g[5]), 1, 1)[0]\n"
+                "print(at(1000, 1000), at(700, 700))")
+        run = subprocess.run([self.eng["python"], "-c", code, out, os.path.join(self.tmp, "mask.tif")], capture_output=True, text=True,
+                             env=self.env, timeout=60)
+        self.assertEqual(run.stdout.split(), ["0", "255"], run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, reproject, verify
+from . import prepare, pyramid, reproject, verify
 from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.<NAME>)
     COMPRESS_NAMES, LOSSY, LERC_NAMES, RESAMPLING_NAMES, WARP_RESAMPLING_NAMES, WARP_RESAMPLING_GDAL,
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
@@ -715,6 +715,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         # ── optional vector clip / black mask / resample (one warp pass) ─────
         warped = False
+        self._tl.parts = None           # set when the image is read in parts (image_clip.py)
         if clip or mask_black or active_resample:
             t0 = time.time()
             if clip and active_resample:
@@ -740,6 +741,11 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             n_bands = src_ds.RasterCount
             width   = src_ds.RasterXSize
             height  = src_ds.RasterYSize
+        elif self._large_image(src_ds) and not reproject.wanted(self._cfg):
+            whole = src_ds
+            src_ds = self._skip_empty(whole, feedback) or whole
+            retagged = retagged or src_ds is not whole          # not the file itself: never reopen it by its path
+            whole = None
 
         # ── optional new coordinate system or web tile grid (after the clip, in the source's own) ──
         if reproject.wanted(self._cfg):
@@ -762,6 +768,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             nodata_masked = nodata_masked or bool(plan.bands_to_mask)
             self._tl.tmps.append(tmp)
             cleanup.append(tmp)
+            self._tl.parts = None
             timings['reproject'] = time.time() - t0
             self._step_done(feedback, 'Reproject', timings['reproject'])
             warped = True
@@ -832,8 +839,21 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         # ── Step 2: overview strategy ─────────────────────────────────────────
         use_force = False
+        write_src = None                # what the COG driver gets, when that is not src_ds
+        parts = self._tl.parts if self._large_image(src_ds) and pyramid.possible(resampling) else None
 
-        if build_ovr:
+        if build_ovr and parts and not self._cfg.get('web_tiles'):
+            t0 = time.time()
+            feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
+            self._stage(feedback, 'Building overviews')
+            write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, output_folder,
+                                          cleanup, feedback)
+            use_force = write_src is not None
+            timings['ovr'] = time.time() - t0
+            if use_force:
+                self._step_done(feedback, 'Pyramid', timings['ovr'])
+
+        if build_ovr and not use_force:
             t0 = time.time()
             feedback.pushInfo(
                 '  [2/3] Overview levels (auto): {}'.format(
@@ -1037,12 +1057,12 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         cog_drv = gdal.GetDriverByName('COG')
         try:
             result = cog_drv.CreateCopy(
-                tmp_out, src_ds,
+                tmp_out, src_ds if write_src is None else write_src,
                 strict=0, options=opts,
                 callback=self._write_progress(tmp_out, feedback))
         except Exception:
             # don't leave the temporary source .ovr / output behind on failure/cancel
-            src_ds = check_src = None
+            src_ds = check_src = write_src = None
             self._remove_all(cleanup, feedback)
             self._remove_tmp_output(tmp_out)
             if feedback.isCanceled():
@@ -1056,7 +1076,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         timings['write'] = time.time() - t0
         self._step_done(feedback, 'COG write' + (' (pyramids included)' if build_ovr and not use_force else ''),
                         timings['write'])
-        src_ds = None
+        src_ds = write_src = None
         if result is not None:
             result.FlushCache()
             del result
