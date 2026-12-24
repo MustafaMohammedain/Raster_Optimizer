@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from . import pyramid
+from . import cog_parts, pyramid
 from .cog_base import COGError
 from .common import file_size_bytes
 
@@ -104,6 +104,26 @@ class HelperMixin:
             return self._progress_cb(complete, message, feedback)
         return cb
 
+    def _write_parts(self, path, parts, options, sparse, feedback):
+        """Write the COG with cog_parts.py. False when the COG driver has to do it."""
+        if os.environ.get('RASTEROPT_COG_PARTS', '1') == '0':
+            feedback.pushInfo('  Tiles     : written by GDAL (RASTEROPT_COG_PARTS=0)')
+            return False
+        self._stage(feedback, 'Writing COG')
+        self._progress_cb(0, '', feedback)
+        try:
+            facts = cog_parts.write(path, options=options, sparse=sparse, cancelled=feedback.isCanceled,
+                                    progress=lambda part: self._progress_cb(part, '', feedback), **parts['written'])
+        except Exception as exc:
+            feedback.pushInfo('  Tiles     : written by GDAL ({})'.format(exc))
+            self._remove_all([path], None)
+            return False
+        if facts:
+            feedback.pushInfo('  Tiles     : {:,} encoded, {:,} empty ones {}'.format(
+                facts['encoded'], facts['empty'], 'left out' if sparse else
+                'copied ({:,.0f} MB in all)'.format(facts['empty'] * facts['blank'] / 1048576.0)))
+        return True
+
     def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback):
         """Build the overviews with pyramid.py. Returns the dataset to write, or None to let the COG driver do it."""
         threads = 1 if str(thread_val) == '1' else os.cpu_count() or 1
@@ -124,9 +144,11 @@ class HelperMixin:
                                  progress=lambda part: self._progress_cb(part, '', feedback))
             if made is None:
                 raise COGError('Cancelled by user while building overviews.')
-            xml, _helpers = pyramid.attach(xml, made, sizes, n, gdal.GetDataTypeName(dtype), compress == 'JPEG',
-                                           '/vsimem/' + os.path.basename(prefix))
-            out = gdal.Open(xml)
+            view, _helpers = pyramid.attach(xml, made, sizes, n, gdal.GetDataTypeName(dtype), compress == 'JPEG',
+                                            '/vsimem/' + os.path.basename(prefix))
+            out = gdal.Open(view)
+            parts['written'] = dict(xml=xml, files=made, bands=n, dtype_name=gdal.GetDataTypeName(dtype),
+                                    as_mask=compress == 'JPEG', rects=parts['rects'], blocksize=blocksize, threads=threads)
         except COGError:
             raise
         except Exception as exc:

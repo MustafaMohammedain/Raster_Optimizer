@@ -265,7 +265,7 @@ class ClipMixin:
             out, facts = image_clip.clip(
                 src_ds, *vector, window, tmp_path, zstd=self._zstd_available(), free_mb=self._free_disk_mb(output_folder),
                 cancelled=feedback.isCanceled, progress=lambda part: self._progress_cb(part, '', feedback),
-                filled=image_clip.Filled(src_ds, feedback.isCanceled),
+                filled=self._empty_tiles(src_ds, feedback, 'Clipping to polygons'),
                 threads=1 if str(thread_val) == '1' else os.cpu_count() or 1)
         except image_clip.NotPossible as exc:
             why.append(str(exc))
@@ -299,11 +299,29 @@ class ClipMixin:
         return (ds.RasterXSize * ds.RasterYSize >= least * 1e6 and ds.RasterCount in (2, 4)
                 and image_clip.alpha_kind(ds) == 'band' and image_clip.blocker(ds) is None)
 
+    def _empty_tiles(self, src_ds, feedback, stage):
+        """Which tiles of the source hold image (image_clip.Filled), with its own line in the log. ``stage``: what
+        comes after it."""
+        if self._large_image(src_ds) and getattr(self, '_cache_auto', True):
+            # sized for whole rows of the image until here; the parts are read window by window
+            mb = max(256, 96 * (os.cpu_count() or 1))
+            if gdal.GetCacheMax() > mb << 20:
+                gdal.SetCacheMax(mb << 20)
+                feedback.pushInfo('  GDAL cache : {} MB (the image is read in parts)'.format(mb))
+        self._stage(feedback, 'Looking for empty tiles')
+        filled = image_clip.Filled(src_ds, feedback.isCanceled, lambda part: self._progress_cb(part, '', feedback))
+        self._stage(feedback, stage)
+        self._progress_cb(0, '', feedback)
+        if filled.found:
+            feedback.pushInfo('  Empty     : {:.1f}% of the source tiles are empty (found in {})'.format(
+                100 * (1 - filled.share), self._fmt_time(filled.seconds)))
+        return filled
+
     def _skip_empty(self, src_ds, feedback):
         """Without a clip: the same image without its empty tiles, or None when that does not work here."""
         t0 = time.time()
         try:
-            filled = image_clip.Filled(src_ds, feedback.isCanceled)
+            filled = self._empty_tiles(src_ds, feedback, 'Reading source')
             out, facts = image_clip.clip(src_ds, None, None, None, (0, 0, src_ds.RasterXSize, src_ds.RasterYSize), None,
                                          cancelled=feedback.isCanceled, filled=filled)
         except Exception as exc:

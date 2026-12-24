@@ -83,6 +83,32 @@ for level in range(out['levels'][0] + 1):
 print(json.dumps(out))
 """
 
+SAME_FILE = r"""
+import sys, json
+from osgeo import gdal
+gdal.UseExceptions()
+from rasteropt import cog_parts, image_clip, pyramid
+cog_parts.gdal = image_clip.gdal = pyramid.gdal = gdal
+cog_parts.SIDE = pyramid.WINDOW = 512                   # small, so that whole squares are empty
+have = gdal.GetDriverByName('COG').GetMetadataItem('DMD_CREATIONOPTIONLIST')
+for source, clip in (('rgba.tif', 'two.gpkg'), ('deg.tif', None)):
+    src = gdal.Open(sys.argv[1] + '/' + source)
+    w, h, n = src.RasterXSize, src.RasterYSize, src.RasterCount
+    ds, facts = image_clip.clip(src, clip and sys.argv[1] + '/' + clip, 'aoi', None, (0, 0, w, h), sys.argv[2] + '/line.tif',
+                                zstd=False, filled=image_clip.Filled(src))
+    xml = ds.GetMetadata('xml:VRT')[0]
+    for size, codec, more in ((512, 'JPEG', ['QUALITY=80']), (256, 'WEBP', []), (512, 'DEFLATE', ['PREDICTOR=2']), (1024, 'ZSTD', [])):
+        if '<Value>%s</Value>' % codec not in have:
+            continue
+        files = pyramid.build(xml, w, h, n, 1, facts['rects'], size, 'LANCZOS', sys.argv[2] + '/level', zstd=False)
+        view, _ = pyramid.attach(xml, files, pyramid.level_sizes(w, h, size), n, 'Byte', codec == 'JPEG', '/vsimem/' + codec + source)
+        options = ['COMPRESS=' + codec, 'BLOCKSIZE=%d' % size, 'BIGTIFF=YES', 'OVERVIEWS=FORCE_USE_EXISTING'] + more
+        a, b = sys.argv[2] + '/a.tif', sys.argv[2] + '/b.tif'
+        gdal.GetDriverByName('COG').CreateCopy(a, gdal.Open(view), options=options)
+        got = cog_parts.write(b, xml, files, n, 'Byte', codec == 'JPEG', facts['rects'], size, options, threads=3)
+        print(json.dumps(dict(source=source, codec=codec, same=open(a, 'rb').read() == open(b, 'rb').read(), empty=got['empty'])))
+"""
+
 
 class ImagePartsTests(unittest.TestCase):
     @classmethod
@@ -120,6 +146,7 @@ class ImagePartsTests(unittest.TestCase):
         self.assertNotIn("Pyramid   :", log)
         parts, log = self.convert(source, *args)
         self.assertIn("Pyramid   : ", log)
+        self.assertRegex(log, r"Tiles     : [\d,]+ encoded, [\d,]+ empty ones copied")
         self.assertNotIn("left to GDAL", log)
         got = self.compare(plain, parts)
         self.assertTrue(got["grid"])
@@ -151,6 +178,44 @@ class ImagePartsTests(unittest.TestCase):
     def test_empty_tiles_are_skipped_without_a_clip(self):
         log = self.assert_same_picture("rgba.tif", "-c", "JPEG")
         self.assertRegex(log, r"Empty     : 4\d\.\d% of the image is empty and skipped")
+
+    def test_the_file_is_the_one_gdal_writes(self):
+        """cog_parts.py puts the COG together itself: every byte must be what the COG driver writes."""
+        run = subprocess.run([self.eng["python"], "-c", SAME_FILE, self.tmp, tempfile.mkdtemp(dir=self.tmp)], capture_output=True,
+                             text=True, env=dict(self.env, PYTHONPATH=str(PROJECT_DIR), RASTEROPT_MASK_WIN="256"), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        rows = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("{")]
+        self.assertGreaterEqual(len(rows), 6, run.stdout)
+        for row in rows:
+            with self.subTest(**row):
+                self.assertTrue(row["same"])
+                if row["source"] == "rgba.tif" and row["codec"] != "ZSTD":      # its tiles are the largest
+                    self.assertGreater(row["empty"], 0)
+
+    def test_empty_tiles_left_out(self):
+        clip = ("--clip", os.path.join(self.tmp, "two.gpkg"))
+        full, _log = self.convert("rgba.tif", "-c", "JPEG", *clip)
+        sparse, log = self.convert("rgba.tif", "-c", "JPEG", "--sparse", *clip)
+        self.assertIn("empty ones left out", log)
+        self.assertLess(os.path.getsize(sparse), os.path.getsize(full))
+        got = self.compare(full, sparse)
+        self.assertEqual([(r["mask"], r["colour"]) for r in got["rows"]], [(0, 0)] * len(got["rows"]))
+
+    def test_many_parts_are_grouped(self):
+        """GDAL goes through all parts of a virtual raster for every tile, so there must not be thousands in one list."""
+        code = ("import sys\nfrom osgeo import gdal\ngdal.UseExceptions()\nfrom rasteropt import image_clip\nimage_clip.gdal = gdal\n"
+                "image_clip.ROOT, image_clip.FLAT = 2, 1\nsrc = gdal.Open(sys.argv[1])\n"
+                "ds, facts = image_clip.clip(src, sys.argv[2], sys.argv[3], None, (0, 0, src.RasterXSize, src.RasterYSize), sys.argv[4], zstd=False)\n"
+                "flat, _ = (setattr(image_clip, 'FLAT', 10**9), image_clip.clip(src, sys.argv[2], sys.argv[3], None, "
+                "(0, 0, src.RasterXSize, src.RasterYSize), sys.argv[5], zstd=False))[1]\n"
+                "n = lambda d: d.GetMetadata('xml:VRT')[0].count('<SourceBand>1</SourceBand>')\n"
+                "assert n(ds) < n(flat), (n(ds), n(flat))\nassert ds.ReadRaster() == flat.ReadRaster()\nprint('same', n(ds), n(flat))")
+        out = tempfile.mkdtemp(dir=self.tmp)
+        run = subprocess.run([self.eng["python"], "-c", code, os.path.join(self.tmp, "rgba.tif"), os.path.join(self.tmp, "two.gpkg"),
+                              "aoi", os.path.join(out, "a.tif"), os.path.join(out, "b.tif")], capture_output=True, text=True,
+                             env=dict(self.env, PYTHONPATH=str(PROJECT_DIR), RASTEROPT_MASK_WIN="256"), timeout=300)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("same", run.stdout)
 
     def test_clip_keeps_holes_of_an_internal_mask(self):
         out, log = self.convert("mask.tif", "-c", "DEFLATE", "--clip", os.path.join(self.tmp, "two.gpkg"))

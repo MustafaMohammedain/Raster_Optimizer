@@ -1056,10 +1056,12 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         check_nodata = verify.needs_nodata_check(src_ds, compress, max_z_error)
         cog_drv = gdal.GetDriverByName('COG')
         try:
-            result = cog_drv.CreateCopy(
-                tmp_out, src_ds if write_src is None else write_src,
-                strict=0, options=opts,
-                callback=self._write_progress(tmp_out, feedback))
+            result = None
+            if not (use_force and parts and parts.get('written') and self._write_parts(tmp_out, parts, opts, sparse_tiles, feedback)):
+                result = cog_drv.CreateCopy(
+                    tmp_out, src_ds if write_src is None else write_src,
+                    strict=0, options=opts,
+                    callback=self._write_progress(tmp_out, feedback))
         except Exception:
             # don't leave the temporary source .ovr / output behind on failure/cancel
             src_ds = check_src = write_src = None

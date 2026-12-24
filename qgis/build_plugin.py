@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = "raster_optimizer"
 SRC = os.path.join(ROOT, "qgis", NAME)
 ENGINE = ["common.py", "prepare.py", "reproject.py", "verify.py", "compress.py", "cog.py", "cog_base.py", "cog_clip.py",
-          "image_clip.py", "pyramid.py", "cog_helpers.py", "cog_plan.py", "cog_options.py", "inspector.py", "bench.py"]
+          "image_clip.py", "pyramid.py", "cog_parts.py", "cog_helpers.py", "cog_plan.py", "cog_options.py", "inspector.py", "bench.py"]
 SKIP = ("__pycache__", ".pyc", ".pyo")
 
 

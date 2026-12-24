@@ -26,6 +26,7 @@ gdal = None             # injected by rasteropt.worker inside the engine subproc
 
 WINDOW = 1024           # px: windows on the clip line are this size
 ROOT = 64               # the search starts with squares of ROOT x WINDOW px and splits the ones that are crossed
+FLAT = 64               # with more parts than this, each such square becomes a virtual raster of its own
 
 
 def several(work, items, threads, cancelled=lambda: False):
@@ -100,8 +101,11 @@ class Filled:
     """Which tiles of a tiled GeoTIFF hold image. A tile counts as empty when it is missing from the file, or when
     its bytes are the same as those of a tile that was decoded and is transparent all over."""
 
-    def __init__(self, ds, cancelled=lambda: False):
-        self.found = False
+    STRETCH = 16 << 20      # bytes read at once; tiles that lie closer than GAP are read together
+    GAP = 256 << 10
+
+    def __init__(self, ds, cancelled=lambda: False, progress=lambda part: None):
+        self.found, started = False, time.time()
         b1 = ds.GetRasterBand(1)
         self.bx, self.by = b1.GetBlockSize()
         self.nx, self.ny = -(-ds.RasterXSize // self.bx), -(-ds.RasterYSize // self.by)
@@ -131,13 +135,15 @@ class Filled:
             if any(alpha.ReadRaster(x * self.bx, y * self.by, w, h, buf_type=gdal.GDT_Byte)):
                 continue
             blank = self._bytes(path, [offset(x, y)], size)[0]
-            jobs = [tiles[i:i + 512] for i in range(0, len(tiles), 512)]
-            with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-                spots = [[offset(*t) for t in job] for job in jobs]
-                for job, same in zip(jobs, pool.map(lambda at: [b == blank for b in self._bytes(path, at, size)], spots)):
-                    for (x, y), equal in zip(job, same):
-                        if equal:
-                            flags[y][x] = 0
+            # in the order of the file and in long stretches: 11 GB of blank tiles took 5 minutes one by one
+            jobs = self._stretches(sorted((offset(*t), t) for t in tiles), size)
+            done = 0
+            for spots, same in several(lambda job: self._compare(path, job, blank), jobs, min(4, os.cpu_count() or 1), cancelled):
+                for (_at, (x, y)), equal in zip(spots, same):
+                    if equal:
+                        flags[y][x] = 0
+                done += len(spots)
+                progress(done / float(len(tiles)))
             if cancelled():
                 return
         # running totals, so that any rectangle is counted with four look-ups
@@ -150,6 +156,27 @@ class Filled:
             self.sums.append(line)
         self.found = True
         self.share = self.sums[-1][-1] / float(self.nx * self.ny)
+        self.seconds = time.time() - started
+
+    @classmethod
+    def _stretches(cls, spots, size):
+        """``spots`` (offset, tile), sorted, in groups that one read covers."""
+        group = []
+        for spot in spots:
+            if group and (spot[0] - group[-1][0] > size + cls.GAP or spot[0] + size - group[0][0] > cls.STRETCH):
+                yield group
+                group = []
+            group.append(spot)
+        if group:
+            yield group
+
+    @staticmethod
+    def _compare(path, spots, blank):
+        first = spots[0][0]
+        with open(path, 'rb') as fh:
+            fh.seek(first)
+            data = fh.read(spots[-1][0] + len(blank) - first)
+        return spots, [data.startswith(blank, at - first) for at, _tile in spots]
 
     @staticmethod
     def _bytes(path, offsets, size):
@@ -259,6 +286,20 @@ def merge(rects, step):
     return out + [(a, t, b, e) for (a, b), (t, e) in active.items()]
 
 
+def pack(rects, step, columns):
+    """Places for ``rects`` in a file of ``columns`` windows across, on shelves from tall to low. Returns ({rect:
+    (dx, dy)}, rows): a rectangle at x, y of the image lies at x + dx, y + dy of the file, on the same block grid."""
+    places, x, y, shelf = {}, 0, 0, 0
+    span = lambda r: (-(-r[2] // step) - r[0] // step, -(-r[3] // step) - r[1] // step)
+    for r in sorted(rects, key=lambda r: (-span(r)[1], r)):
+        w, h = span(r)
+        if x + w > columns:
+            x, y, shelf = 0, y + shelf, 0
+        places[r] = ((x - r[0] // step) * step, (y - r[1] // step) * step)
+        x, shelf = x + w, max(shelf, h)
+    return places, y + shelf
+
+
 def _source_name(ds):
     """A name the VRT can read ``ds`` by: its own file, or a copy of an in-memory view."""
     name = ds.GetDescription()
@@ -270,18 +311,19 @@ def _source_name(ds):
     return name
 
 
-def _add_sources(band, name, number, shape, rects, origin, crop, solid=False):
-    """Put one source per rectangle into the XML of a VRT band. ``origin``: where the file's first pixel lies,
-    ``crop``: where the VRT's first pixel lies, both in pixels of the source image."""
+def _add_sources(band, name, number, shape, rects, crop, moved=None, solid=False):
+    """Put one source per rectangle into the XML of a VRT band. ``crop``: where the VRT's first pixel lies in the
+    source image, ``moved``: {rect: (dx, dy)} when the file holds it at x + dx, y + dy."""
     w, h, dtype, bx, by = shape
     for x0, y0, x1, y1 in rects:
+        dx, dy = moved[(x0, y0, x1, y1)] if moved else (0, 0)
         src = ET.SubElement(band, 'ComplexSource' if solid else 'SimpleSource')
         ET.SubElement(src, 'SourceFilename', relativeToVRT='0').text = name
         ET.SubElement(src, 'SourceBand').text = str(number)
         ET.SubElement(src, 'SourceProperties', RasterXSize=str(w), RasterYSize=str(h), DataType=dtype,
                       BlockXSize=str(bx), BlockYSize=str(by))
         size = dict(xSize=str(x1 - x0), ySize=str(y1 - y0))
-        ET.SubElement(src, 'SrcRect', xOff=str(x0 - origin[0]), yOff=str(y0 - origin[1]), **size)
+        ET.SubElement(src, 'SrcRect', xOff=str(x0 + dx), yOff=str(y0 + dy), **size)
         ET.SubElement(src, 'DstRect', xOff=str(x0 - crop[0]), yOff=str(y0 - crop[1]), **size)
         if solid:                                                       # 255 for every pixel
             ET.SubElement(src, 'ScaleOffset').text = '255'
@@ -328,9 +370,22 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
     if whole is not None and free_mb is not None and line_px * n_out * bps / 1048576.0 > free_mb - 1024:
         raise NotPossible('not enough free space for the windows on the clip line')
 
-    # ── the windows on the clip line, in a sparse file on the same window grid ──
-    ox, oy = x0 // step * step, y0 // step * step
-    tw, th = (x1 - ox + step - 1) // step * step, (y1 - oy + step - 1) // step * step
+    # ── the parts, sorted by the large square they lie in ──
+    squares, side = {}, step * ROOT
+    for which, windows in enumerate((grid.inside, grid.crossed)):
+        for r in windows:
+            squares.setdefault((r[0] // side, r[1] // side), ([], []))[which].append(r)
+    squares = {at: tuple(merge(part, step) for part in both) for at, both in squares.items()}
+    rects = [r for both in squares.values() for part in both for r in part]
+
+    # ── the windows on the clip line, packed into one file; as large as the image, its index alone would take
+    #    180 MB for the case above, for every handle ──
+    places, rows = pack([r for _inside, line in squares.values() for r in line], step, ROOT)
+    tw, th = side, max(1, rows) * step
+    spots = [(a, b, min(a + step - a % step, c), min(b + step - b % step, d), dx, dy)
+             for (a0, b0, c, d), (dx, dy) in sorted(places.items(), key=lambda kv: (kv[1][1] + kv[0][1], kv[1][0] + kv[0][0]))
+             for b in [b0] + list(range((b0 // step + 1) * step, d, step))
+             for a in [a0] + list(range((a0 // step + 1) * step, c, step))]
     tmp = None
     name, threads = _source_name(src), max(1, threads or os.cpu_count() or 1)
     mem = gdal.GetDriverByName('MEM')
@@ -349,7 +404,7 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
                 ds, local.polygons = gdal.Open(name), _vector_of(whole, wkt)
                 opened.append((ds, local.polygons))
             local.ds = ds
-        (a, b, c, d), band = spot, ds.GetRasterBand(1)
+        (a, b, c, d, dx, dy), band = spot, ds.GetRasterBand(1)
         w, h = c - a, d - b
         m = mem.Create('', w, h, n_out, dtype)
         m.SetGeoTransform((gt[0] + a * gt[1], gt[1], 0.0, gt[3] + b * gt[5], 0.0, gt[5]))
@@ -363,12 +418,12 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
         if gdal.Rasterize(m, local.polygons, options=gdal.RasterizeOptions(
                 burnValues=[0] * n_out, bands=list(range(1, n_out + 1)), inverse=True, layers=['clip'])) is None:
             raise RuntimeError('cutting along the clip line returned nothing')
-        return a, b, w, h, m.ReadRaster()
+        return a + dx, b + dy, w, h, m.ReadRaster()
 
-    for done, (a, b, w, h, data) in enumerate(several(cut, grid.crossed, threads, cancelled), 1):
+    for done, (a, b, w, h, data) in enumerate(several(cut, spots, threads, cancelled), 1):
         if not cancelled():
-            tmp.WriteRaster(a - ox, b - oy, w, h, data)
-        progress(done / float(len(grid.crossed)))
+            tmp.WriteRaster(a, b, w, h, data)
+        progress(done / float(len(spots)))
     opened.clear()
     local = None
     if cancelled():
@@ -400,15 +455,35 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
         meta = ET.SubElement(root, 'Metadata', domain='IMAGE_STRUCTURE') if meta is None else meta
         ET.SubElement(meta, 'MDI', key='COMPRESSION').text = packed
     full = (src.RasterXSize, src.RasterYSize, type_name) + tuple(b1.GetBlockSize())
-    inside, line = merge(grid.inside, step), merge(grid.crossed, step)
-    for i, el in enumerate(bands, 1):
-        alpha = i == n_out and kind != 'band'
-        _add_sources(el, name, ('mask,1' if kind == 'mask' else 1) if alpha else i, full, inside, (0, 0), (x0, y0),
-                     solid=alpha and kind == 'solid')
-        _add_sources(el, tmp_path, i, (tw, th, type_name, 256, 256), line, (ox, oy), (x0, y0))
+
+    def fill(into, corner, inside, line):
+        for i, el in enumerate(into, 1):
+            alpha = i == n_out and kind != 'band'
+            _add_sources(el, name, ('mask,1' if kind == 'mask' else 1) if alpha else i, full, inside, corner,
+                         solid=alpha and kind == 'solid')
+            _add_sources(el, tmp_path, i, (tw, th, type_name, 256, 256), line, corner, places)
+
+    if len(rects) <= FLAT or len(squares) == 1:
+        for both in squares.values():
+            fill(bands, (x0, y0), *both)
+    else:
+        # GDAL goes through every part of a virtual raster for each tile it reads, also for an empty one: with 5,000
+        # parts that is 12 ms a tile, or hours for the millions of empty tiles of a corridor. So: rasters of rasters.
+        group = uuid.uuid4().hex
+        for (i, j), both in squares.items():
+            a, b = max(x0, i * side), max(y0, j * side)
+            c, d = min(x1, (i + 1) * side), min(y1, (j + 1) * side)
+            part = ET.Element('VRTDataset', rasterXSize=str(c - a), rasterYSize=str(d - b))
+            fill([ET.SubElement(part, 'VRTRasterBand', dataType=type_name, band=str(k)) for k in range(1, n_out + 1)],
+                 (a, b), *both)
+            part_name = '/vsimem/ro_part_{}_{}_{}.vrt'.format(group, i, j)
+            gdal.FileFromMemBuffer(part_name, ET.tostring(part))
+            for k, el in enumerate(bands, 1):
+                _add_sources(el, part_name, k, (c - a, d - b, type_name, 128, 128), [(a, b, c, d)], (x0, y0),
+                             {(a, b, c, d): (-a, -b)})
     out = gdal.Open(ET.tostring(root, encoding='unicode'))
     if out is None:
         raise RuntimeError('the clipped image cannot be opened')
     return out, dict(line=line_px, inside=grid.inside_px, outside=grid.outside_px, empty=grid.empty_px,
                      total=(x1 - x0) * (y1 - y0), windows=len(grid.crossed), seconds=time.time() - started,
-                     rects=[(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in inside + line])
+                     rects=[(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in rects])
