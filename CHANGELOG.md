@@ -3,6 +3,13 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Downloads
+- The release page starts with a **Download for Windows** button and says where QGIS and RustGIS users get the
+  plugin. The website and the README lead to the same downloads.
+- The QGIS plugin zip is no longer attached to GitHub releases: install the plugin from inside QGIS.
+
 ## 1.3.0 — 2026-12-23
 
 **Please update if you use LERC.** Versions 1.0.4 to 1.2.0 have two faults in it, described first below. Source

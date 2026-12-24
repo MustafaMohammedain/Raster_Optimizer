@@ -144,10 +144,12 @@ The app and the plugin share one version number.
 1. Set `__version__` in `rasteropt/__init__.py`, and `version` and `changelog` in
    `qgis/raster_optimizer/metadata.txt`.
 2. Add the changes to `CHANGELOG.md`, and write the text of the release page in
-   `.github/release-notes/v<version>.md`. The release workflow puts it above the RustGIS section.
+   `.github/release-notes/v<version>.md`. The release workflow adds the download
+   links above it (`tools/release_page.py`).
 3. Run the tests on a PC with GDAL, and the plugin's test with a QGIS Python
    ([qgis/README.md](../qgis/README.md#build-and-test)).
 4. Retake the screenshots in `docs/images/` if the interface changed.
-5. Build the plugin zip: `python qgis/build_plugin.py`.
-6. Tag the release, for example `git tag v1.0.0`, push the tag, and create a GitHub release from it
-   with the plugin zip attached.
+5. Tag the release, for example `git tag v1.0.0`, and push the tag. The workflows create the GitHub release
+   and attach the Windows and RustGIS files.
+6. Build the QGIS plugin, `python qgis/build_plugin.py`, and upload the zip to plugins.qgis.org. QGIS users
+   install it from inside QGIS, so it is not attached to the GitHub release.

@@ -82,33 +82,12 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           PACKAGE="dist/raster-optimizer-${VERSION}.rgplugin"
           ENTRY="dist/raster-optimizer.json"
-          SHA=$(sha256sum "$PACKAGE" | cut -d' ' -f1)
-          NOTES=".github/release-notes/${GITHUB_REF_NAME}.md"     # written by hand for each release, optional
-          {
-            if [[ -f "$NOTES" ]]; then cat "$NOTES"; echo; fi
-            echo "## RustGIS Plugin (\`raster-optimizer\` v${VERSION})"
-            echo
-            echo "This plugin is not sandboxed: it runs as a Python process plugin on RustGIS Desktop and \`rustgis-cli\`."
-            echo
-            echo "Install in RustGIS from **Plugins › Plugin Manager › Settings › Install From File…**, or via:"
-            echo
-            echo "\`\`\`bash"
-            echo "rustgis-cli plugins install raster-optimizer-${VERSION}.rgplugin"
-            echo "\`\`\`"
-            echo
-            echo "SHA-256: \`${SHA}\`"
-            echo
-            echo "Registry entry (\`registry/raster-optimizer.json\` for [opengeos/rustgis-plugins](https://github.com/opengeos/rustgis-plugins)):"
-            echo
-            echo '```json'
-            cat "$ENTRY"
-            echo '```'
-          } > "$RUNNER_TEMP/release-notes.md"
+          python tools/release_page.py "$VERSION" --package "$PACKAGE" --entry "$ENTRY" --out "$RUNNER_TEMP/release-notes.md"
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$PACKAGE" "$ENTRY" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$PACKAGE#RustGIS plugin" "$ENTRY#RustGIS registry entry (JSON)" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$PACKAGE" "$ENTRY" \
+            gh release create "$GITHUB_REF_NAME" "$PACKAGE#RustGIS plugin" "$ENTRY#RustGIS registry entry (JSON)" \
               --title "Raster Optimizer ${GITHUB_REF_NAME}" \
               --notes-file "$RUNNER_TEMP/release-notes.md" \
               --verify-tag

@@ -609,6 +609,21 @@ function syncTheme() {
   });
 }
 
+// Download links: they open the latest release page, and go straight to its files once GitHub has named them,
+// so they never point to a version that is not out yet
+fetch('https://api.github.com/repos/MustafaMohammedain/Raster_Optimizer/releases/latest')
+  .then(r => r.ok ? r.json() : Promise.reject(r.status))
+  .then(release => {
+    const files = { setup: /win64.*setup\.exe$/, portable: /win64.*\.zip$/ };
+    for (const [kind, name] of Object.entries(files)) {
+      const file = release.assets.find(a => name.test(a.name));
+      if (!file) continue;
+      all('[data-download=' + kind + ']').forEach(a => { a.href = file.browser_download_url; });
+      all('[data-size=' + kind + ']').forEach(s => { s.textContent = ' \u00a0·\u00a0 ' + Math.round(file.size / 1048576) + ' MB'; });
+    }
+  })
+  .catch(() => {});
+
 syncTheme();
 renderSlide(0, true);
 showBenchmark('drone');
