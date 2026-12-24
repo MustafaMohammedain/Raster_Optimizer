@@ -22,6 +22,8 @@ import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+from . import jpeg_blank
+
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
 WINDOW = 1024           # px: windows on the clip line are this size
@@ -113,7 +115,7 @@ class Filled:
         if (kind != 'band' or ds.GetDriver().ShortName != 'GTiff' or not os.path.isfile(path)
                 or ds.GetMetadataItem('INTERLEAVE', 'IMAGE_STRUCTURE') != 'PIXEL' or self.nx * self.ny < 16):
             return
-        sizes, flags = {}, []
+        sizes, flags, seen, self.read = {}, [], 0, 0
         for y in range(self.ny):
             row = bytearray(self.nx)
             for x in range(self.nx):
@@ -135,15 +137,13 @@ class Filled:
             if any(alpha.ReadRaster(x * self.bx, y * self.by, w, h, buf_type=gdal.GDT_Byte)):
                 continue
             blank = self._bytes(path, [offset(x, y)], size)[0]
-            # in the order of the file and in long stretches: 11 GB of blank tiles took 5 minutes one by one
-            jobs = self._stretches(sorted((offset(*t), t) for t in tiles), size)
-            done = 0
-            for spots, same in several(lambda job: self._compare(path, job, blank), jobs, min(4, os.cpu_count() or 1), cancelled):
-                for (_at, (x, y)), equal in zip(spots, same):
-                    if equal:
-                        flags[y][x] = 0
-                done += len(spots)
-                progress(done / float(len(tiles)))
+            before, spots = seen, sorted((offset(*t), t) for t in tiles)
+            tables = b1.GetMetadataItem('JPEGTABLES', 'TIFF') if ds.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE') else None
+            ends = jpeg_blank.ends(blank, bytes.fromhex(tables or ''))
+            for (x, y), equal in self._equal(path, spots, blank, ends, cancelled, lambda n: progress((before + n) / float(self.nx * self.ny))):
+                if equal:
+                    flags[y][x] = 0
+            seen += len(tiles)
             if cancelled():
                 return
         # running totals, so that any rectangle is counted with four look-ups
@@ -157,6 +157,60 @@ class Filled:
         self.found = True
         self.share = self.sums[-1][-1] / float(self.nx * self.ny)
         self.seconds = time.time() - started
+
+    def _equal(self, path, spots, blank, ends, cancelled, progress):
+        """(tile, True when it has the same bytes as ``blank``) for ``spots`` (offset, tile), in the order of the file.
+        By their two ends when ``ends`` allows it (jpeg_blank.py), else, or when that is faster on this drive, in full."""
+        size, done = len(blank), 0
+        in_full = (lambda part: self._stretches(part, size), lambda job: self._compare(path, job, blank), min(4, os.cpu_count() or 1))
+        two_ends = (lambda part: [part[i:i + 256] for i in range(0, len(part), 256)], lambda job: self._compare_ends(path, job, blank, ends), 32)
+
+        def run(way, part):
+            nonlocal done
+            jobs, work, threads = way
+            started, out = time.time(), []
+            for found, same, amount in several(work, jobs(part), threads, cancelled):
+                out += [(tile, equal) for (_at, tile), equal in zip(found, same)]
+                self.read += amount
+                done += len(found)
+                progress(done)
+            return out, (time.time() - started) / max(1, len(part))
+
+        if ends is None:
+            return run(in_full, spots)[0]
+        out, way = [], two_ends
+        if len(spots) > 20000 and size > 4096:                          # long enough to try both
+            (a, slow_ends), (b, slow_full) = run(two_ends, spots[:4096]), run(in_full, spots[4096:4608])
+            out, spots, way = a + b, spots[4608:], two_ends if slow_ends <= slow_full else in_full
+        out += run(way, spots)[0]
+        # the rule is proven for the tables in the file; 64 tiles in full are a cheap look at whether that holds
+        blanks = [tile for tile, equal in out if equal]
+        place = {tile: at for at, tile in spots}
+        for tile in blanks[::max(1, len(blanks) // 64)]:
+            if tile in place and not cancelled() and self._bytes(path, [place[tile]], size)[0] != blank:
+                return run(in_full, spots)[0]
+        return out
+
+    @staticmethod
+    def _compare_ends(path, spots, blank, ends):
+        head, tail = blank[:ends[0]], blank[-ends[1]:]
+        size, same, amount, held, first = len(blank), [], 0, b'', 0
+        with open(path, 'rb', buffering=0) as fh:                       # the end of a tile and the start of the next: one read
+            for i, (at, _tile) in enumerate(spots):
+                if not (first <= at and at + len(head) <= first + len(held)):
+                    fh.seek(at)
+                    first, held = at, fh.read(len(head))
+                    amount += len(held)
+                equal, end = held[at - first:at - first + len(head)] == head, at + size - len(tail)
+                if equal:
+                    following = spots[i + 1][0] if i + 1 < len(spots) else 0
+                    stop = following + len(head) if end < following <= at + size + 4096 else at + size
+                    fh.seek(end)
+                    first, held = end, fh.read(stop - end)
+                    amount += len(held)
+                    equal = held[:len(tail)] == tail
+                same.append(equal)
+        return spots, same, amount
 
     @classmethod
     def _stretches(cls, spots, size):
@@ -176,7 +230,7 @@ class Filled:
         with open(path, 'rb') as fh:
             fh.seek(first)
             data = fh.read(spots[-1][0] + len(blank) - first)
-        return spots, [data.startswith(blank, at - first) for at, _tile in spots]
+        return spots, [data.startswith(blank, at - first) for at, _tile in spots], len(data)
 
     @staticmethod
     def _bytes(path, offsets, size):

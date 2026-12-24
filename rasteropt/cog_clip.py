@@ -313,8 +313,8 @@ class ClipMixin:
         self._stage(feedback, stage)
         self._progress_cb(0, '', feedback)
         if filled.found:
-            feedback.pushInfo('  Empty     : {:.1f}% of the source tiles are empty (found in {})'.format(
-                100 * (1 - filled.share), self._fmt_time(filled.seconds)))
+            feedback.pushInfo('  Empty     : {:.1f}% of the source tiles are empty (found in {}, {:,.0f} MB read)'.format(
+                100 * (1 - filled.share), self._fmt_time(filled.seconds), filled.read / 1048576.0))
         return filled
 
     def _skip_empty(self, src_ds, feedback):

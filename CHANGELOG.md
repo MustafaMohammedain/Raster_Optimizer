@@ -13,6 +13,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   their bytes, and the overviews are built only where there is image, on all processor cores.
 - **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
   empty tile only once. The file is the same as the one GDAL's COG driver writes, byte for byte.
+- **Empty JPEG tiles are recognised by their size, start and end** instead of being read in full. The search took 49 of
+  108 minutes for a 72 GB ortho on a network drive; in a simulation of that drive it is 14 times faster.
 - **The size estimate works for them.** Its samples come from the parts that hold image, and empty tiles are counted. It
   took 3 s and said 6.72 GB for a file of 6.75 GB; before, it never ended with a clip on a file of that size, and was 40 %
   too low on a smaller one.
@@ -27,6 +29,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **A clip keeps the holes of an internal mask.** They came out opaque.
 
 ### Fixed
+- **No dark dotted edge in the overviews of JPEG files with transparency.** From the second level on, about 12 % of the
+  pixels along the edge were almost black (GDAL 3.13, in 1.3.0 and before). The full-size image was always right.
 - **A new version no longer runs the engine of an older copy.** When the saved GDAL was the Python inside another
   Raster Optimizer folder, its engine was used as well.
 - **"No GDAL engine selected" no longer stays under the clip layer** when the app starts with a saved clip and GDAL is
