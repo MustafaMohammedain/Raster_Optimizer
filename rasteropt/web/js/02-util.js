@@ -92,7 +92,7 @@ const PLAN_KEY = 'ro_runplan_v1';
 function savePlan() {
   try {
     if (S.runPlan.length || S.chainResults.length || Object.keys(S.runForms).length) {
-      sessionStorage.setItem(PLAN_KEY, JSON.stringify({ plan: S.runPlan, chain: S.chainResults, forms: S.runForms, est: S.runEst || {} }));
+      sessionStorage.setItem(PLAN_KEY, JSON.stringify({ plan: S.runPlan, chain: S.chainResults, secs: S.chainSecs, forms: S.runForms, est: S.runEst || {} }));
     }
     else sessionStorage.removeItem(PLAN_KEY);
   } catch {}
@@ -102,6 +102,7 @@ function loadPlan() {
     const v = JSON.parse(sessionStorage.getItem(PLAN_KEY) || 'null');
     if (v && Array.isArray(v.plan)) {
       S.runPlan = v.plan; S.chainResults = Array.isArray(v.chain) ? v.chain : [];
+      S.chainSecs = Number(v.secs) || 0;
       S.runForms = v.forms && typeof v.forms === 'object' ? v.forms : {};
       if (v.est && typeof v.est === 'object') S.runEst = v.est;
     }
@@ -115,6 +116,12 @@ function runFormFor(path) {
   return f && (jobActive() || S.runPlan.length) ? f : null;
 }
 function planFormFor(path) { return runFormFor(path) || formFor(path); }
+
+// How many rasters the whole run has: the settings groups done before, the one at work and those still to come.
+function runTotal(j) {
+  const later = S.runPlan.reduce((n, g) => n + g.files.length, 0);
+  return Math.max((j?.results || []).length, S.chainResults.length + (j?.file_count || 0) + later);
+}
 
 // Queue items grouped by the settings they are written with: one engine batch per group.
 function runGroups(items) {

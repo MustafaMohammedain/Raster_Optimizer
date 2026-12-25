@@ -667,6 +667,7 @@ class RasterCompressor:
                 src_compression=meta.get("src_compression"),
                 compression=meta.get("compression"),
                 max_z_error=meta.get("max_z_error"),
+                written=meta.get("written"),
                 notes=meta.get("notes") or [],
                 verified=bool(meta.get("verified")) and status == "OK",
                 attempted_bytes=meta.get("attempted_bytes"),
@@ -942,8 +943,9 @@ class RasterCompressor:
                 raise CompressError("Cancelled")
 
             # Optional internal overviews (same codec / predictor as the main image)
+            resampling = None
             if build_ovr:
-                self._build_overviews(tmp_path, dict(p, compression=eff_comp, predictor=eff_pred),
+                resampling = self._build_overviews(tmp_path, dict(p, compression=eff_comp, predictor=eff_pred),
                                       has_ct, dtype_name, fb, base_pct=translate_weight, nbits=nbits)
                 if fb.is_canceled():
                     raise CompressError("Cancelled")
@@ -995,6 +997,8 @@ class RasterCompressor:
                 src_compression=src_comp,
                 compression=eff_comp,
                 max_z_error=limit if eff_comp in LERC_COMPRESSIONS else None,
+                written=dict(quality=p["jpeg_quality"] if eff_comp in LOSSY_COMPRESSIONS else None,
+                             blocksize=p["blocksize"] if p["tiled"] else None, resampling=resampling),
                 notes=notes,
                 kept_original=False,
                 verified=True,
@@ -1072,6 +1076,7 @@ class RasterCompressor:
 
                 ds.BuildOverviews(resamp, factors, callback=ovr_cb)
                 ds.FlushCache()
+                return resamp
             finally:
                 for k, v in saved.items():
                     set_local(k, v)

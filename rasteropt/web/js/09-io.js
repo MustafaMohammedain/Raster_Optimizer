@@ -197,6 +197,9 @@ function showConnLost(expired) {
 }
 
 // Results of a run's earlier setting groups and of the current one, one entry per raster.
+// The time a run has taken: the settings groups before this one count too.
+const runTime = job => ({ ...job, elapsed: (job.elapsed || 0) + (S.chainSecs || 0) });
+
 function mergeResults(a, b) {
   const m = new Map();
   for (const r of [...(a || []), ...(b || [])]) m.set(`${r.mode}|${r.input || r.output}`, r);
@@ -230,7 +233,7 @@ async function pollOnce() {
     if (d.pending_paths?.length) addPaths(d.pending_paths);
 
     // a run of several setting groups: the results of the groups already done stay listed
-    S.job = d.job && S.chainResults.length ? { ...d.job, results: mergeResults(S.chainResults, d.job.results) } : d.job;
+    S.job = d.job && S.chainResults.length ? { ...runTime(d.job), results: mergeResults(S.chainResults, d.job.results) } : d.job;
     if (d.job) {
       if (d.job.line_count < S.logSince) {          // a different (reattached) batch: start over
         S.logSince = 0;
@@ -254,7 +257,7 @@ async function pollOnce() {
     if (_prevActive && !nowAct && S.job) {
       const okN = (S.job.results || []).filter(r => r.status === 'OK').length;
       // a run of several setting groups counts all of them
-      const totN = S.chainResults.length ? (S.job.results || []).length : (S.job.file_count || (S.job.results || []).length);
+      const totN = runTotal(S.job);
       const failN = (S.job.results || []).filter(r => !['OK', 'SKIPPED', 'SKIPPED_LARGER'].includes(r.status)).length;
       const more = S.runPlan.length && ['done', 'partial'].includes(S.job.state);   // another group follows: no toast yet
       if (!more) {
@@ -266,6 +269,7 @@ async function pollOnce() {
       if (S.runPlan.length && ['done', 'partial'].includes(S.job.state)) {
         // next settings group of this run
         S.chainResults = [...(S.job.results || [])];
+        S.chainSecs = S.job.elapsed || 0;
         const next = S.runPlan.shift();
         savePlan();
         startGroup(next);

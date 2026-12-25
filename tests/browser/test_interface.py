@@ -125,6 +125,7 @@ class TestInterface(unittest.TestCase):
         self.page.wait_for_function(
             "p => S.job && (S.job.log_file || S.job.started || '') !== p && !jobActive() && !S.runPlan.length",
             arg=before, timeout=180000)
+        self.page.wait_for_function("() => S.job.results.length >= Object.keys(S.runForms).length && !jobActive()", timeout=180000)    # every group
         time.sleep(0.3)
         rows = self.js("() => S.job.results")
         self.js("() => setWsTab('setup')")
@@ -223,6 +224,52 @@ class TestInterface(unittest.TestCase):
         self.assertEqual(self.plan(), dict(rgb="WebP", dem_m="ZSTD"))
         status, _files = self.run_batch()
         self.assertEqual(set(status.values()), {"OK"})
+
+    def report(self):
+        """The HTML report: ({raster: compression in the table}, {label of the profile: value})."""
+        return self.js("""() => { const d = new DOMParser().parseFromString(buildAuditReportHtml(), 'text/html');
+            const head = [...d.querySelectorAll('th')].map(x => x.textContent), at = head.indexOf('Compression');
+            return [Object.fromEntries([...d.querySelectorAll('tbody tr')].map(r => [r.querySelector('b').textContent.replace('.tif', ''), r.cells[at].textContent])),
+                    Object.fromEntries([...d.querySelectorAll('.kv div, .kpi')].map(x => [x.querySelector('span').textContent, x.querySelector('b').textContent]))]; }""")
+
+    def test_the_report_tells_what_was_written(self):
+        # an ortho and a DEM with settings of their own: two groups, one after the other. The report showed the settings of the last.
+        self.add("rgb", "dem_m")
+        self.js("""() => { Object.assign(S.form, { auto_route: false, type_chosen: true, compression: 'JPEG', quality_mode: 'lossy', jpeg_quality: 82 });
+                   editRaster(fkey(S.files.find(f => /dem_m/.test(f.path)).path));
+                   Object.assign(S.form, { compression: 'LERC_DEFLATE', max_z_error: 0.05, max_z_error_unit: '' });
+                   storeOwn(); editRaster(null); syncFormToDom(); renderQueue(); }""")
+        status, files = self.run_batch()
+        self.assertEqual(set(status.values()), {"OK"})
+        self.assertEqual({n: f["codec"] for n, f in files.items()}, dict(rgb="JPEG", dem_m="LERC_DEFLATE"))
+        wanted = dict(rgb="JPEG quality 82", dem_m="LERC+DEFLATE, max error 0.05")
+        table, profile = self.report()
+        self.assertEqual(table, wanted)
+        self.assertEqual(set(profile["Compression"].split(" / ")), set(wanted.values()))
+        self.assertEqual(profile["Files Processed"], "2 / 2")
+        self.assertEqual(profile["Tiling & Block Size"], "512 × 512 px")
+        secs = self.js("() => [S.job.elapsed, S.job.results.reduce((n, r) => n + r.elapsed, 0)]")
+        self.assertGreaterEqual(secs[0], secs[1] * 0.99)        # both groups count, not only the last
+        # other settings on the screen afterwards, and the page opened again
+        self.js("() => { Object.assign(S.form, { compression: 'ZSTD', blocksize: 256 }); syncFormToDom(); }")
+        self.assertEqual(self.report()[0], wanted)
+        self.page.reload()
+        self.page.wait_for_function("S.engine && S.job && S.job.results.length === 2", timeout=120000)
+        table, profile = self.report()
+        self.assertEqual(table, wanted)
+        self.assertEqual(profile["Tiling & Block Size"], "512 × 512 px")
+
+    def test_the_batch_bar_counts_every_group(self):
+        # one raster of the first group is written, the only one of the second is at 11 %: it said 100 %
+        self.js("""() => { clearTimeout(_pollTimer); window.pollOnce = () => {}; const done = { input: 'a.tif', name: 'a.tif', mode: 'cog', status: 'OK' };
+                   S.chainResults = [done]; S.runPlan = [];
+                   S.job = { state: 'running', mode: 'cog', kind: 'batch', file_name: 'b', pct: 11, results: [done], file_count: 1, elapsed: 5 };
+                   renderJob(); }""")
+        shown = "() => [$('#progPct').textContent, $('#stepPct').textContent, $('#progFileNo').textContent, $('.rsum-title b').textContent]"
+        self.assertEqual(self.js(shown), ["56%", "11%", "File 2 of 2 · ", "Running (1/2)"])
+        self.js("() => { S.runPlan = [{ form: {}, files: ['c.tif', 'd.tif'], folders: [] }]; renderJob(); }")
+        self.assertEqual(self.js(shown), ["28%", "11%", "File 2 of 4 · ", "Running (1/4)"])
+        self.js("() => { S.runPlan = []; S.chainResults = []; savePlan(); }")
 
     def test_estimate_is_close_to_the_output(self):
         self.add("rgb", "dem_m")

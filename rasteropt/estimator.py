@@ -295,7 +295,7 @@ def _estimate_parts(path, ds, cfg, comp, blocksize, options, notes, t0):
     finally:
         if vector:
             gdal.Unlink(vector)
-    notes.append('{:.1f}% of the area holds image'.format(100.0 * got['image_px'] / float(ds.RasterXSize * ds.RasterYSize)))
+    notes.append('{:.1f}% of the area holds data'.format(100.0 * got['image_px'] / float(ds.RasterXSize * ds.RasterYSize)))
     est = got['bytes']
     return dict(path=path, file=os.path.basename(path), codec=comp, est_bytes=est, max_z_error=None, low_bytes=got['low'],
                 high_bytes=got['high'], rel_range=round((got['high'] - est) / float(est), 4) if est else 0.0,

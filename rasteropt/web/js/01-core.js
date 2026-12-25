@@ -360,7 +360,7 @@ const S = {
   // the batch settings meanwhile, S.fileOwn the settings each raster has of its own
   edit: null, batchForm: null, fileOwn: {},
   // a run of several setting groups: the groups still to start, and the results of those done
-  runPlan: [], chainResults: [], runForms: {}, written: {},
+  runPlan: [], chainResults: [], chainSecs: 0, runForms: {}, written: {},
 };
 
 // Settings a raster can have of its own; output folder, naming, clip and mode stay batch-wide.

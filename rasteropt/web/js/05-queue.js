@@ -17,7 +17,7 @@ function renderTelemetry() {
   };
 
   if (jobActive()) {
-    title.textContent = `${results.length} of ${j.file_count || '…'} raster${j.file_count === 1 ? '' : 's'} done`;
+    title.textContent = `${results.length} of ${runTotal(j) || '…'} raster${runTotal(j) === 1 ? '' : 's'} done`;
     const z = sizes(okRows);
     detail.textContent = okRows.length
       ? `${fmtBytes(z.o)} became ${fmtBytes(z.n)} so far (${z.pct}% smaller)${failRows.length ? `, ${failRows.length} failed` : ''}. Elapsed ${fmtTime(j.elapsed)}.`
@@ -33,7 +33,7 @@ function renderTelemetry() {
     && files.every(x => S.runSet.has(fkey(x.path)));
   if (j && sameList) {
     const z = sizes(okRows);
-    title.textContent = `Last batch: ${okRows.length} of ${j.file_count || results.length} done in ${fmtTime(j.elapsed)}`;
+    title.textContent = `Last batch: ${okRows.length} of ${runTotal(j)} done in ${fmtTime(j.elapsed)}`;
     detail.textContent = (okRows.length ? `${fmtBytes(z.o)} became ${fmtBytes(z.n)} (${z.pct}% smaller)` : 'No file was written')
       + (failRows.length ? `, ${failRows.length} failed. See Results.` : '.');
     return;

@@ -342,7 +342,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                        mode='cog', status=status, elapsed=elapsed,
                        out_mb=out_mb, src_mb=self._file_mb(input_path),
                        input=input_path, output=out_path,
-                       compression=info.get('compression'), max_z_error=info.get('max_z_error'),
+                       compression=info.get('compression'), max_z_error=info.get('max_z_error'), written=info.get('written'),
                        verified=bool(info.get('verified')) and status == 'OK',
                        **compute_savings(src_bytes, file_size_bytes(out_path)
                                          if status == 'OK' else src_bytes))
@@ -1240,6 +1240,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                                       for v, k in share[:4]))
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(
             out_mb, ratio, src_mb))
-        return dict(compression=compress, verified=True,
-                    max_z_error=max_z_error if compress in LERC_NAMES else None)
+        # what this file was written with, for the report: the settings on the screen may be others by then
+        return dict(compression=compress, verified=True, max_z_error=max_z_error if compress in LERC_NAMES else None,
+                    written=dict(quality=jpeg_quality if compress in LOSSY else None, blocksize=blocksize,
+                                 resampling=resampling if build_ovr else None,
+                                 clip=os.path.basename(clip['path']) if clip else None,
+                                 pixel_size=active_resample['pixel_size'] if active_resample else None, mask_black=bool(mask_black)))
 
