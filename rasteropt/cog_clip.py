@@ -7,7 +7,7 @@ import tempfile
 import time
 import uuid
 
-from . import image_clip, verify
+from . import image_clip, parts_size, verify
 from .cog_base import LOSSY, COGError
 from .common import _log
 
@@ -237,9 +237,17 @@ class ClipMixin:
             # It also needs the same NoData.
             if not (src_nd is None or src_nd == nd or (src_nd != src_nd and nd != nd)):
                 why.append('the output NoData ({}) differs from the source NoData ({})'.format(nd, src_nd))
+            crop, size = (c0, r0, c1, r1), (c1 - c0) * (r1 - r0)
+            if not why and size >= self._parts_min_px() and parts_size.possible(src_ds, nd):
+                slow = []
+                done = fast(lambda *vector: self._clip_image(src_ds, vector, crop, output_folder, feedback, n_poly, layer_name,
+                                                             slow, thread_val, nodata=nd))
+                if done is not None:
+                    return done
+                feedback.pushInfo('  Clipping  : the whole crop is copied, because ' + '; '.join(slow or why))
             if not why:
                 done = fast(lambda *vector: self._crop_and_mask(
-                    src_ds, *vector, (c0, r0, c1, r1), nd, output_folder, feedback, n_poly, layer_label=layer_name))
+                    src_ds, *vector, crop, nd, output_folder, feedback, n_poly, layer_label=layer_name))
                 if done is not None:
                     return done
                 why = why or ['the fast clip did not finish (see above)']
@@ -252,21 +260,21 @@ class ClipMixin:
                                   n_poly, layer_name, outside, res_txt),
                               'Clip', resample_alg=resample_alg)
 
-    def _clip_image(self, src_ds, vector, window, output_folder, feedback, n_poly, layer_label, why, thread_val):
-        """Clip an image with transparency by rewriting only the clip line (image_clip.py). Returns (dataset,
-        tmp_path), or None after adding the reason to ``why``."""
+    def _clip_image(self, src_ds, vector, window, output_folder, feedback, n_poly, layer_label, why, thread_val, nodata=None):
+        """Clip an image with transparency, or a DEM with ``nodata``, by rewriting only the clip line (image_clip.py).
+        Returns (dataset, tmp_path), or None after adding the reason to ``why``."""
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(tmp_path)
         out = None
-        feedback.pushInfo('  Clipping  : {} polygon(s) from "{}", outside transparent (fast: only the clip line is '
-                          'rewritten)...'.format(n_poly, layer_label))
+        feedback.pushInfo('  Clipping  : {} polygon(s) from "{}", outside {} (fast: only the clip line is rewritten)...'.format(
+            n_poly, layer_label, 'transparent' if nodata is None else 'NoData = {}'.format(nodata)))
         try:
             out, facts = image_clip.clip(
                 src_ds, *vector, window, tmp_path, zstd=self._zstd_available(), free_mb=self._free_disk_mb(output_folder),
                 cancelled=feedback.isCanceled, progress=lambda part: self._progress_cb(part, '', feedback),
                 filled=self._empty_tiles(src_ds, feedback, 'Clipping to polygons'),
-                threads=1 if str(thread_val) == '1' else os.cpu_count() or 1)
+                threads=1 if str(thread_val) == '1' else os.cpu_count() or 1, nodata=nodata)
         except image_clip.NotPossible as exc:
             why.append(str(exc))
         except Exception as exc:
@@ -290,14 +298,15 @@ class ClipMixin:
     # needs seconds either way. RASTEROPT_PARTS_MIN_MP is for tests.
     PARTS_MIN_MP = 500
 
-    def _large_image(self, ds):
-        """True for an image with an alpha band that is worth reading in parts."""
+    def _parts_min_px(self):
         try:
-            least = float(os.environ.get('RASTEROPT_PARTS_MIN_MP', self.PARTS_MIN_MP))
+            return float(os.environ.get('RASTEROPT_PARTS_MIN_MP', self.PARTS_MIN_MP)) * 1e6
         except ValueError:
-            least = self.PARTS_MIN_MP
-        return (ds.RasterXSize * ds.RasterYSize >= least * 1e6 and ds.RasterCount in (2, 4)
-                and image_clip.alpha_kind(ds) == 'band' and image_clip.blocker(ds) is None)
+            return self.PARTS_MIN_MP * 1e6
+
+    def _large_image(self, ds):
+        """True for an image with an alpha band, or a DEM, that is worth reading in parts."""
+        return ds.RasterXSize * ds.RasterYSize >= self._parts_min_px() and parts_size.possible(ds)
 
     def _empty_tiles(self, src_ds, feedback, stage):
         """Which tiles of the source hold image (image_clip.Filled), with its own line in the log. ``stage``: what
@@ -323,7 +332,7 @@ class ClipMixin:
         try:
             filled = self._empty_tiles(src_ds, feedback, 'Reading source')
             out, facts = image_clip.clip(src_ds, None, None, None, (0, 0, src_ds.RasterXSize, src_ds.RasterYSize), None,
-                                         cancelled=feedback.isCanceled, filled=filled)
+                                         cancelled=feedback.isCanceled, filled=filled, nodata=image_clip.heights(src_ds))
         except Exception as exc:
             feedback.pushInfo('  Empty     : the image is read as a whole ({})'.format(exc))
             return None

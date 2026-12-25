@@ -52,7 +52,7 @@ def measure(cutter, rects, size, step, blocksize, options, as_mask, colors, over
     of the COG (with the 95 % range), of the temporary files, and of the full-size tiles that cog_parts.Ready may keep."""
     width, height = size
     image_px = sum((r[2] - r[0]) * (r[3] - r[1]) for r, _flag in rects)
-    encoder = cog_parts._Encoder(cutter.bands, cutter.dtype, as_mask, colors, options)
+    encoder = cog_parts._Encoder(cutter.bands, cutter.dtype, as_mask, colors, options, cutter.nodata)
     blank = len(cog_parts._tiles(encoder.encode(None, 0, 0, blocksize, blocksize))[0][0])
     tile_bytes = lambda data: sum(len(piece) for piece, _spots in cog_parts._tiles(data))
 
@@ -64,12 +64,14 @@ def measure(cutter, rects, size, step, blocksize, options, as_mask, colors, over
         small = gdal.GetDriverByName('MEM').Create('', half[0], half[1], cutter.bands, cutter.dtype)
         small.WriteRaster(0, 0, half[0], half[1], mem.ReadRaster(0, 0, w, h, buf_xsize=half[0], buf_ysize=half[1],
                                                                  resample_alg=gdal.GRIORA_Average))
+        if cutter.nodata is not None:
+            small.GetRasterBand(1).SetNoDataValue(cutter.nodata)
         px, half_px = float(w * h), float(half[0] * half[1])
         return (tile_bytes(encoder.encode(mem, 0, 0, w, h)) / px, tile_bytes(encoder.encode(small, 0, 0, *half)) / half_px,
                 _packed(mem, zstd) / px, _packed(small, zstd) / half_px)
 
     try:
-        with ThreadPoolExecutor(max(1, min(8, threads or os.cpu_count() or 1))) as pool:
+        with ThreadPoolExecutor(max(1, min(8, threads or os.cpu_count() or 1)), initializer=image_clip.own_core) as pool:
             got = list(pool.map(sample, _spread(rects, step, SAMPLES))) if image_px else []
     finally:
         encoder.close()
@@ -114,9 +116,10 @@ def clip_window(src, path, layer, crop):
 def before_run(src, path, layer, where, crop, blocksize, options, as_mask, **more):
     """measure() for a source that has not been clipped yet. ``path`` as in clip_window, or None without a clip."""
     window = clip_window(src, path, layer, crop)
-    grid, whole, step = image_clip.survey(src, path, layer, where, window, image_clip.Filled(src))
+    nodata = image_clip.heights(src)
+    grid, whole, step = image_clip.survey(src, path, layer, where, window, image_clip.Filled(src), nodata=nodata)
     colors = [src.GetRasterBand(i + 1).GetColorInterpretation() for i in range(src.RasterCount)]
-    cutter = image_clip.Cutter(src, whole)
+    cutter = image_clip.Cutter(src, whole, nodata)
     try:
         return measure(cutter, [(r, False) for r in grid.inside] + [(r, True) for r in grid.crossed],
                        (window[2] - window[0], window[3] - window[1]), step, blocksize, options, as_mask, colors,
@@ -125,6 +128,10 @@ def before_run(src, path, layer, where, crop, blocksize, options, as_mask, **mor
         cutter.close()
 
 
-def possible(src):
-    """True for an image that is written in parts (cog_clip._large_image)."""
+def possible(src, nodata=None):
+    """True for an image with an alpha band, or a DEM, that can be written in parts (cog_clip._large_image). ``nodata``:
+    the value a clip gives to a DEM without one."""
+    if image_clip.heights(src, nodata) is not None:
+        # stored in rows across the whole raster, each window would decode them again; GDAL reads those from top to bottom
+        return src.GetRasterBand(1).GetBlockSize()[0] <= 4096
     return image_clip.alpha_kind(src) == 'band' and src.RasterCount in (2, 4) and image_clip.blocker(src) is None

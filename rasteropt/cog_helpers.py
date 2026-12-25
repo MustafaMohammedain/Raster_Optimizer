@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from . import cog_parts, image_clip, parts_size, pyramid
+from . import cog_parts, image_clip, parts_size, pyramid, verify
 from .cog_base import COGError, LOSSY
 from .common import TEMP_MARKERS, drive_kind, file_size_bytes
 
@@ -143,7 +143,7 @@ class HelperMixin:
     def _check_space(self, src_ds, parts, options, compress, blocksize, sparse, input_path, work_folder, output_folder, feedback):
         """Measure what a very large image will take before its long steps start, and stop when it cannot fit."""
         n = src_ds.RasterCount
-        cutter = image_clip.Cutter(src_ds, None)
+        cutter = image_clip.Cutter(src_ds, None, image_clip.heights(src_ds))
         try:
             got = parts_size.measure(cutter, [(r, False) for r in parts['rects']], (src_ds.RasterXSize, src_ds.RasterYSize), 1024, blocksize,
                                      options, compress == 'JPEG', [src_ds.GetRasterBand(i + 1).GetColorInterpretation() for i in range(n)],
@@ -193,6 +193,8 @@ class HelperMixin:
         try:
             facts = cog_parts.write(path, options=options, sparse=sparse, cancelled=feedback.isCanceled,
                                     progress=lambda part: self._progress_cb(part, '', feedback), **parts['written'])
+        except verify.NoDataChanged:
+            raise
         except Exception as exc:
             feedback.pushInfo('  Tiles     : written by GDAL ({})'.format(exc))
             self._remove_all([path], None)
@@ -208,7 +210,7 @@ class HelperMixin:
                 feedback.pushInfo('  Reading   : {:,} of {:,} squares read again'.format(facts['again'], facts['squares']))
         return True
 
-    def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback, options):
+    def _own_pyramid(self, src_ds, parts, compress, blocksize, resampling, thread_val, output_folder, cleanup, feedback, options, exact=False):
         """Build the overviews with pyramid.py. Returns the dataset to write, or None to let the COG driver do it."""
         threads = 1 if str(thread_val) == '1' else os.cpu_count() or 1
         threads = max(1, min(threads, 64, int((getattr(self, '_avail_mb', None) or 4096) // 400)))
@@ -220,23 +222,28 @@ class HelperMixin:
         files = ['{}{}.tif'.format(prefix, i + 1) for i in range(len(sizes))]
         self._tl.tmps += files + [prefix + '.tiles']
         cleanup += files + [prefix + '.tiles']
-        dtype, ready = src_ds.GetRasterBand(1).DataType, None
+        dtype, ready, nodata = src_ds.GetRasterBand(1).DataType, None, image_clip.heights(src_ds)
         try:
             xml = src_ds.GetMetadata('xml:VRT')[0]
             if parts.get('once'):
                 ready = cog_parts.Ready(prefix + '.tiles', xml, n, gdal.GetDataTypeName(dtype), compress == 'JPEG', parts['rects'],
-                                        blocksize, options)
+                                        blocksize, options, nodata, exact)
             made = pyramid.build(xml, w, h, n, dtype, parts['rects'], blocksize, resampling, prefix, threads=threads,
-                                 zstd=self._zstd_available(), on_off=compress == 'JPEG', cancelled=feedback.isCanceled,
-                                 progress=lambda part: self._progress_cb(part, '', feedback), seen=ready and ready.take)
+                                 zstd=self._zstd_available(), on_off=compress == 'JPEG',
+                                 cancelled=lambda: feedback.isCanceled() or bool(ready and ready.moved),
+                                 progress=lambda part: self._progress_cb(part, '', feedback), seen=ready and ready.take,
+                                 nodata=nodata)
+            if ready and ready.moved:
+                raise ready.moved
             if made is None:
                 raise COGError('Cancelled by user while building overviews.')
             view, _helpers = pyramid.attach(xml, made, sizes, n, gdal.GetDataTypeName(dtype), compress == 'JPEG',
                                             '/vsimem/' + os.path.basename(prefix))
             out = gdal.Open(view)
             parts['written'] = dict(xml=xml, files=made, bands=n, dtype_name=gdal.GetDataTypeName(dtype),
-                                    as_mask=compress == 'JPEG', rects=parts['rects'], blocksize=blocksize, threads=threads, ready=ready)
-        except COGError:
+                                    as_mask=compress == 'JPEG', rects=parts['rects'], blocksize=blocksize, threads=threads, ready=ready,
+                                    nodata=nodata, exact=exact)
+        except (COGError, verify.NoDataChanged):
             raise
         except Exception as exc:
             feedback.pushInfo('  Pyramid   : left to GDAL ({})'.format(exc))

@@ -12,16 +12,18 @@ import os
 import threading
 import xml.etree.ElementTree as ET
 
-from .image_clip import several
+from .image_clip import empty_pixel, several
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
 WINDOW = 2048           # px of a level that one task writes; it reads twice as many each way
 MARGIN = 16             # px read around a window, more than the widest filter needs (Lanczos: 6)
 ON_OFF = bytes([0]) + bytes([255]) * 255
-RESAMPLE = {'NEAREST': 'GRIORA_NearestNeighbour', 'BILINEAR': 'GRIORA_Bilinear', 'CUBIC': 'GRIORA_Cubic',
-            'CUBICSPLINE': 'GRIORA_CubicSpline', 'LANCZOS': 'GRIORA_Lanczos', 'AVERAGE': 'GRIORA_Average',
-            'MODE': 'GRIORA_Mode'}
+RESAMPLE = {'NEAREST': 'near', 'BILINEAR': 'bilinear', 'CUBIC': 'cubic', 'CUBICSPLINE': 'cubicspline', 'LANCZOS': 'lanczos',
+            'AVERAGE': 'average', 'MODE': 'mode'}
+
+
+NUMPY = {1: 'u1', 2: 'u2', 3: 'i2', 4: 'u4', 5: 'i4', 6: 'f4', 7: 'f8', 15: 'f2'}
 
 
 def possible(resampling):
@@ -47,22 +49,35 @@ def _windows(rects, window):
     return out
 
 
-def _within(start, size, limit):
-    """GDAL rounds a window to whole pixels and refuses one that then ends outside. Two halves do that: the last window
-    of a level that is 8193 px wide starts at 16.5 and ends at 4113, and becomes 17 + 4097."""
-    return start, size - 1e-6 if int(start + 0.5) + int(size + 0.5) > limit else size
+def _shrunk(mem, area, width, height, how):
+    """``area`` (x, y, width, height, in fractions of pixels) of ``mem`` as a virtual raster of width x height px.
+
+    Not ReadRaster() with a smaller buffer: from Python that rounds the start to the nearest whole pixel. From 16.6 on it
+    starts at 17, and the averages in one row out of every few hundred miss a part of a pixel, 0.1 m on rough ground. A
+    virtual raster rounds down."""
+    return gdal.Translate('', mem, options=gdal.TranslateOptions(format='VRT', srcWin=area, width=width, height=height, resampleAlg=how))
+
+
+def _nearest(mem, left, top, spots, dtype):
+    """The pixels that GDAL's overviews take for NEAREST, the first of each pair, as (bands, rows, columns). A virtual
+    raster takes the second. ``spots``: (first, count, pixels per pixel, size of the level below) across and down."""
+    import numpy as np
+    across, down = (np.minimum((0.5 + np.arange(a, a + n) * r).astype(int), limit - 1) for a, n, r, limit in spots)
+    all_of_it = np.frombuffer(mem.ReadRaster(), NUMPY[dtype]).reshape(mem.RasterCount, mem.RasterYSize, mem.RasterXSize)
+    return all_of_it[:, down - top][:, :, across - left]
 
 
 def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix, threads=None, zstd=True, on_off=False,
-          cancelled=lambda: False, progress=lambda part: None, seen=None):
-    """Write the levels of the VRT ``xml`` (its last band is the alpha band) to ``prefix``1.tif, 2.tif, ...
-    ``rects`` are the parts of it that hold image, ``on_off``: transparency ends up as a mask (JPEG), so the levels
+          cancelled=lambda: False, progress=lambda part: None, seen=None, nodata=None):
+    """Write the levels of the VRT ``xml`` to ``prefix``1.tif, 2.tif, ... Its last band is the alpha band, or it is a DEM
+    with the NoData value ``nodata``. ``rects`` are the parts of it that hold image, ``on_off``: transparency ends up as a mask (JPEG), so the levels
     get no half-transparent pixels. ``seen(mem, left, top, window)`` gets the full-size pixels that a window of the
     first level is made of, before anything is changed (cog_parts.Ready). Returns the file names, or None after a cancel."""
-    how = getattr(gdal, RESAMPLE[str(resampling).upper()])
+    how = RESAMPLE[str(resampling).upper()]
     threads = max(1, threads or os.cpu_count() or 1)
     sizes = level_sizes(width, height, blocksize)
-    todo, colors = _windows(rects, WINDOW), list(range(1, bands))
+    todo, colors = _windows(rects, WINDOW), list(range(1, bands if nodata is None else bands + 1))
+    nothing = empty_pixel(nodata, dtype) if nodata is not None else None
     source, files, total = xml, [], 0
     counts, each = [], set(todo)
     for _ in sizes:
@@ -76,6 +91,8 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
             name, w, h, bands, dtype,
             ['TILED=YES', 'BLOCKXSIZE=512', 'BLOCKYSIZE=512', 'SPARSE_OK=TRUE', 'BIGTIFF=IF_SAFER',
              'NUM_THREADS={}'.format(threads)] + (['COMPRESS=ZSTD', 'ZSTD_LEVEL=1'] if zstd else ['COMPRESS=LZW']))
+        if nodata is not None:
+            out.GetRasterBand(1).SetNoDataValue(nodata)
         local, opened, lock = threading.local(), [], threading.Lock()
 
         def shrink(spot, source=source, before=before, w=w, h=h, local=local, opened=opened, lock=lock):
@@ -98,18 +115,26 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
             right = min(before[0], int(math.ceil(area[0] + area[2])) + MARGIN)
             bottom = min(before[1], int(math.ceil(area[1] + area[3])) + MARGIN)
             mem = gdal.GetDriverByName('MEM').Create('', right - left, bottom - top, bands, dtype)
-            # marked as alpha: transparent pixels then have no part in the colours, which would be dark at every edge
-            mem.GetRasterBand(bands).SetColorInterpretation(gdal.GCI_AlphaBand)
+            if nodata is not None:
+                mem.GetRasterBand(1).SetNoDataValue(nodata)
+            else:                       # transparent pixels then have no part in the colours, which would be dark at every edge
+                mem.GetRasterBand(bands).SetColorInterpretation(gdal.GCI_AlphaBand)
             mem.WriteRaster(0, 0, right - left, bottom - top, ds.ReadRaster(left, top, right - left, bottom - top))
             if seen and source == xml:
                 seen(mem, left, top, spot)
-            across, down = _within(area[0] - left, area[2], right - left), _within(area[1] - top, area[3], bottom - top)
-            area = across[0], down[0], across[1], down[1]
-            data = mem.ReadRaster(*area, buf_xsize=nw, buf_ysize=nh, band_list=colors, resample_alg=how)
+            area = area[0] - left, area[1] - top, area[2], area[3]
+            if how == 'near':
+                taken = _nearest(mem, left, top, ((x, nw, rx, before[0]), (y, nh, ry, before[1])), dtype)
+                data, alpha = taken[:len(colors)].tobytes(), taken[-1].tobytes()
+            else:
+                data, alpha = _shrunk(mem, area, nw, nh, how).ReadRaster(band_list=colors), None
+            if nodata is not None:
+                return None if data == nothing * (nw * nh) else (x, y, nw, nh, data, None)
             # The transparency goes through the same filter, as band 1 so that it leaves out its own empty pixels too. It
             # is 0 where the filter found too little image for a colour: those pixels came out black before.
-            mem.GetRasterBand(1).WriteRaster(0, 0, right - left, bottom - top, mem.GetRasterBand(bands).ReadRaster())
-            alpha = mem.GetRasterBand(1).ReadRaster(*area, buf_xsize=nw, buf_ysize=nh, resample_alg=how)
+            if alpha is None:
+                mem.GetRasterBand(1).WriteRaster(0, 0, right - left, bottom - top, mem.GetRasterBand(bands).ReadRaster())
+                alpha = _shrunk(mem, area, nw, nh, how).ReadRaster(band_list=[1])
             if not any(alpha):
                 return None                                             # nothing to see: stays out of the file
             if on_off:
@@ -121,7 +146,8 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
             if got and not cancelled():
                 x, y, nw, nh, data, alpha = got
                 out.WriteRaster(x, y, nw, nh, data, band_list=colors)
-                out.GetRasterBand(bands).WriteRaster(x, y, nw, nh, alpha)
+                if alpha is not None:
+                    out.GetRasterBand(bands).WriteRaster(x, y, nw, nh, alpha)
             progress(total / float(max(1, sum(counts))))
         out.FlushCache()
         out = None

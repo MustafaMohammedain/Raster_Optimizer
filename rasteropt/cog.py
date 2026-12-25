@@ -324,6 +324,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                 'or inside the data range. Writing this raster lossless instead (a NoData value below the data, '
                                 'such as -9999, keeps LERC).'.format(exc))
                     self._tl.no_lossy_lerc = True
+                    self._remove_all(self._tl.tmps, None)
                     info = self._process_one(input_path, out_path, stem, fb, *file_args) or {}
             except Exception as exc:
                 # Batch resilience: record the failure and continue.
@@ -864,7 +865,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
             self._stage(feedback, 'Building overviews')
             write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, work_folder,
-                                          cleanup, feedback, cog_opts('force'))
+                                          cleanup, feedback, cog_opts('force'),
+                                          verify.needs_nodata_check(src_ds, compress, max_z_error))
             use_force = write_src is not None
             timings['ovr'] = time.time() - t0
             if use_force:
@@ -1067,7 +1069,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         cog_drv = gdal.GetDriverByName('COG')
         try:
             result = None
-            if not (use_force and parts and parts.get('written') and self._write_parts(tmp_out, parts, opts, sparse_tiles, feedback)):
+            if use_force and parts and parts.get('written') and self._write_parts(tmp_out, parts, opts, sparse_tiles, feedback):
+                check_nodata = False            # done, tile by tile
+            else:
                 result = cog_drv.CreateCopy(
                     tmp_out, src_ds if write_src is None else write_src,
                     strict=0, options=opts,
@@ -1174,7 +1178,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 feedback.pushInfo('  Check    : {}'.format(wmsg))
             if errors:
                 raise COGError('Output check failed - ' + '; '.join(errors))
-            wrong = verify.sample_differs(check_src, tmp_out, compress, max_z_error, feedback.isCanceled)
+            wrong = verify.sample_differs(check_src, tmp_out, compress, max_z_error, feedback.isCanceled,
+                                          self._tl.parts['rects'] if self._tl.parts else None)
             if wrong:
                 raise COGError('Output check failed - {}. The output was not saved.'.format(wrong))
             moved = None

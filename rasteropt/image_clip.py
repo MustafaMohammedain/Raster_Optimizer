@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Clip an image with transparency without copying it, and leave its empty tiles out.
+"""Clip an image with transparency, or a large DEM, without copying it, and leave its empty tiles out.
 
 A warp writes the whole clipped image to a temporary file first, inside, outside and all: 30 minutes for a
 153,218 x 173,095 px orthomosaic, and about 19 hours for a 748-gigapixel one. Only the pixels next to the clip
@@ -14,28 +14,39 @@ orthomosaic can be 95 % empty. ``Filled`` finds them from the tile sizes in the 
 
 The same pixels stay as with a warp on the source's own grid: a pixel is kept when its centre is inside.
 
+A DEM (``heights``) goes the same way with its NoData value in the place of transparency: outside the polygons the
+virtual raster has no source, which reads as NoData.
+
 Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.worker``."""
 import os
+import struct
 import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from . import jpeg_blank
+from . import jpeg_blank, verify
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
 WINDOW = 1024           # px: windows on the clip line are this size
 ROOT = 64               # the search starts with squares of ROOT x WINDOW px and splits the ones that are crossed
 FLAT = 64               # with more parts than this, each such square becomes a virtual raster of its own
+HEIGHTS = (2, 3, 4, 5, 6, 7, 15)        # UInt16, Int16, UInt32, Int32, Float32, Float64, Float16
+
+
+def own_core():
+    """For the threads of a pool: GDAL then decodes a raster in the thread that reads it, not on all cores for each."""
+    if hasattr(gdal, 'SetThreadLocalConfigOption'):
+        gdal.SetThreadLocalConfigOption('GDAL_NUM_THREADS', '1')
 
 
 def several(work, items, threads, cancelled=lambda: False):
     """Results of ``work(item)`` as they get ready, ``threads`` at a time. Few are held in memory; after a cancel no
     new ones start."""
     items, running = iter(items), set()
-    with ThreadPoolExecutor(threads) as pool:
+    with ThreadPoolExecutor(threads, initializer=own_core) as pool:
         while True:
             while len(running) < threads * 2 and not cancelled():
                 item = next(items, None)
@@ -59,6 +70,31 @@ def alpha_kind(ds):
         return 'band'
     flags = ds.GetRasterBand(1).GetMaskFlags()
     return 'mask' if flags & gdal.GMF_PER_DATASET and not flags & gdal.GMF_NODATA else 'solid'
+
+
+def empty_pixel(nodata, dtype):
+    """The bytes of a NoData pixel."""
+    one = gdal.GetDriverByName('MEM').Create('', 1, 1, 1, dtype)
+    one.GetRasterBand(1).Fill(nodata)
+    return bytes(one.ReadRaster())
+
+
+def heights(ds, nodata=None):
+    """The NoData value of a DEM that can be read in parts: one band, no palette, no mask beside the NoData value. Else
+    None. ``nodata``: the value to use when the DEM has none yet."""
+    band = ds.GetRasterBand(1)
+    if ds.RasterCount != 1 or band.DataType not in HEIGHTS or band.GetColorTable() is not None:
+        return None
+    own, flags = band.GetNoDataValue(), band.GetMaskFlags()
+    if flags != (gdal.GMF_ALL_VALID if own is None else gdal.GMF_NODATA):
+        return None
+    value = nodata if own is None else own
+    if value is not None and band.DataType in (2, 3, 4, 5):             # -99999 does not exist in a 16-bit raster
+        one = gdal.GetDriverByName('MEM').Create('', 1, 1, 1, band.DataType)
+        one.GetRasterBand(1).Fill(value)
+        if struct.unpack('d', one.ReadRaster(buf_type=gdal.GDT_Float64))[0] != value:
+            return None
+    return value
 
 
 def blocker(ds):
@@ -101,7 +137,7 @@ def _union(path, layer, where):
 
 class Filled:
     """Which tiles of a tiled GeoTIFF hold image. A tile counts as empty when it is missing from the file, or when
-    its bytes are the same as those of a tile that was decoded and is transparent all over."""
+    its bytes are the same as those of a tile that was decoded and is transparent, or NoData, all over."""
 
     STRETCH = 16 << 20      # bytes read at once; tiles that lie closer than GAP are read together
     GAP = 256 << 10
@@ -111,9 +147,9 @@ class Filled:
         b1 = ds.GetRasterBand(1)
         self.bx, self.by = b1.GetBlockSize()
         self.nx, self.ny = -(-ds.RasterXSize // self.bx), -(-ds.RasterYSize // self.by)
-        kind, path = alpha_kind(ds), ds.GetDescription()
-        if (kind != 'band' or ds.GetDriver().ShortName != 'GTiff' or not os.path.isfile(path)
-                or ds.GetMetadataItem('INTERLEAVE', 'IMAGE_STRUCTURE') != 'PIXEL' or self.nx * self.ny < 16):
+        nodata, path = heights(ds), ds.GetDescription()
+        if (nodata is None and (alpha_kind(ds) != 'band' or ds.GetMetadataItem('INTERLEAVE', 'IMAGE_STRUCTURE') != 'PIXEL')
+                or ds.GetDriver().ShortName != 'GTiff' or not os.path.isfile(path) or self.nx * self.ny < 16):
             return
         sizes, flags, seen, self.read = {}, [], 0, 0
         for y in range(self.ny):
@@ -126,15 +162,19 @@ class Filled:
             flags.append(row)
             if cancelled():
                 return
-        alpha = ds.GetRasterBand(ds.RasterCount)
+        shown = ds.GetRasterBand(ds.RasterCount)                        # the band that tells
+        kind = gdal.GDT_Byte if nodata is None else shown.DataType
+        nothing = b'\0' if nodata is None else empty_pixel(nodata, kind)
         offset = lambda x, y: int(b1.GetMetadataItem('BLOCK_OFFSET_{}_{}'.format(x, y), 'TIFF'))
         # blank tiles all have the same few sizes; a size that few tiles share is not worth a look
         for size, tiles in sorted(sizes.items(), key=lambda kv: -len(kv[1]))[:4]:
             if len(tiles) < max(16, self.nx * self.ny // 200):
                 break
-            x, y = tiles[0]
-            w, h = min(self.bx, ds.RasterXSize - x * self.bx), min(self.by, ds.RasterYSize - y * self.by)
-            if any(alpha.ReadRaster(x * self.bx, y * self.by, w, h, buf_type=gdal.GDT_Byte)):
+            for x, y in tiles[::max(1, len(tiles) // 5)]:               # one with image can have the same size
+                w, h = min(self.bx, ds.RasterXSize - x * self.bx), min(self.by, ds.RasterYSize - y * self.by)
+                if shown.ReadRaster(x * self.bx, y * self.by, w, h, buf_type=kind) == nothing * (w * h):
+                    break
+            else:
                 continue
             blank = self._bytes(path, [offset(x, y)], size)[0]
             before, spots = seen, sorted((offset(*t), t) for t in tiles)
@@ -397,9 +437,9 @@ def _vector_of(geom, wkt):
     return ds
 
 
-def survey(src, path, layer, where, window, filled=None, cancelled=lambda: False):
+def survey(src, path, layer, where, window, filled=None, cancelled=lambda: False, nodata=None):
     """Sort the windows of ``src`` without reading a pixel. Returns (_Grid, clip geometry or None, window size)."""
-    why = blocker(src)
+    why = blocker(src) if nodata is None else None
     if why:
         raise NotPossible(why)
     step = max(256, int(os.environ.get('RASTEROPT_MASK_WIN') or WINDOW)) // 256 * 256
@@ -410,12 +450,13 @@ def survey(src, path, layer, where, window, filled=None, cancelled=lambda: False
 
 
 class Cutter:
-    """Reads windows of an image, transparent outside the polygons, from any number of threads."""
+    """Reads windows of an image, transparent outside the polygons, from any number of threads. ``nodata``: of a DEM
+    instead (heights()), with that value outside."""
 
-    def __init__(self, src, whole):
+    def __init__(self, src, whole, nodata=None):
         self.name, self.whole, self.gt, self.wkt = _source_name(src), whole, src.GetGeoTransform(), src.GetProjection()
-        self.kind, self.dtype = alpha_kind(src), src.GetRasterBand(1).DataType
-        self.bands = src.RasterCount + (self.kind != 'band')            # with the alpha band
+        self.kind, self.dtype = alpha_kind(src) if nodata is None else 'nodata', src.GetRasterBand(1).DataType
+        self.nodata, self.bands = nodata, src.RasterCount + (self.kind in ('mask', 'solid'))   # with the alpha band
         self.local, self.opened, self.lock = threading.local(), [], threading.Lock()
 
     def close(self):
@@ -423,7 +464,7 @@ class Cutter:
         self.local = threading.local()
 
     def read(self, a, b, c, d, cut=True):
-        """The window x a to c, y b to d as a dataset in memory, with its alpha band last."""
+        """The window x a to c, y b to d as a dataset in memory, an image with its alpha band last."""
         local = self.local
         ds = getattr(local, 'ds', None)
         if ds is None:                                                  # one handle and one set of polygons per thread
@@ -432,35 +473,38 @@ class Cutter:
                 self.opened.append((ds, local.polygons))
             local.ds = ds
         w, h, n, gt = c - a, d - b, self.bands, self.gt
-        colors = list(range(1, n))
+        colors = list(range(1, n if self.nodata is None else n + 1))
         m = gdal.GetDriverByName('MEM').Create('', w, h, n, self.dtype)
         m.SetGeoTransform((gt[0] + a * gt[1], gt[1], 0.0, gt[3] + b * gt[5], 0.0, gt[5]))
         m.SetProjection(self.wkt)
         m.WriteRaster(0, 0, w, h, ds.ReadRaster(a, b, w, h, band_list=colors), band_list=colors)
-        if self.kind == 'solid':
+        if self.kind == 'nodata':
+            m.GetRasterBand(1).SetNoDataValue(self.nodata)
+        elif self.kind == 'solid':
             m.GetRasterBand(n).Fill(255)
         else:
             alpha = ds.GetRasterBand(n) if self.kind == 'band' else ds.GetRasterBand(1).GetMaskBand()
             m.GetRasterBand(n).WriteRaster(0, 0, w, h, alpha.ReadRaster(a, b, w, h))
         if cut and gdal.Rasterize(m, local.polygons, options=gdal.RasterizeOptions(
-                burnValues=[0] * n, bands=list(range(1, n + 1)), inverse=True, layers=['clip'])) is None:
+                burnValues=[self.nodata or 0] * n, bands=list(range(1, n + 1)), inverse=True, layers=['clip'])) is None:
             raise RuntimeError('cutting along the clip line returned nothing')
         return m
 
 
 def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, cancelled=lambda: False,
-         progress=lambda part: None, filled=None, threads=None):
+         progress=lambda part: None, filled=None, threads=None, nodata=None):
     """Clip ``src`` to the polygons. ``window`` is the crop (x0, y0, x1, y1) in pixels, ``path`` a vector file in the
-    raster's CRS, or None to only leave out the empty tiles. Returns (dataset, facts); ``tmp_path`` then holds the
-    windows on the clip line. Raises NotPossible when the warp has to do it. After a cancel the dataset is None."""
+    raster's CRS, or None to only leave out the empty tiles, ``nodata`` the value outside for a DEM (heights()). Returns
+    (dataset, facts); ``tmp_path`` then holds the windows on the clip line. Raises NotPossible when the warp has to do
+    it. After a cancel the dataset is None."""
     started = time.time()
-    grid, whole, step = survey(src, path, layer, where, window, filled, cancelled)
+    grid, whole, step = survey(src, path, layer, where, window, filled, cancelled, nodata)
     if cancelled():
         return None, None
 
-    kind = alpha_kind(src)
+    kind = alpha_kind(src) if nodata is None else 'nodata'
     n_color = src.RasterCount - (kind == 'band')
-    n_out = n_color + 1
+    n_out = n_color + (kind != 'nodata')
     b1 = src.GetRasterBand(1)
     dtype, bps = b1.DataType, max(1, gdal.GetDataTypeSize(b1.DataType) // 8)
     x0, y0, x1, y1 = window
@@ -491,7 +535,9 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
             tmp_path, tw, th, n_out, dtype,
             ['TILED=YES', 'BLOCKXSIZE=256', 'BLOCKYSIZE=256', 'SPARSE_OK=TRUE', 'BIGTIFF=IF_SAFER',
              'NUM_THREADS={}'.format(threads)] + (['COMPRESS=ZSTD', 'ZSTD_LEVEL=1'] if zstd else ['COMPRESS=LZW']))
-    cutter = Cutter(src, whole) if whole is not None else None
+        if nodata is not None:
+            tmp.GetRasterBand(1).SetNoDataValue(nodata)
+    cutter = Cutter(src, whole, nodata) if whole is not None else None
 
     def cut(spot):
         a, b, c, d, dx, dy = spot
@@ -512,6 +558,9 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
 
     # ── the virtual raster that puts the parts together ──
     base = gdal.Translate('', src, options=gdal.TranslateOptions(format='VRT', srcWin=[x0, y0, x1 - x0, y1 - y0]))
+    verify.keep_units(src, base)
+    if nodata is not None and b1.GetNoDataValue() is None:
+        base.GetRasterBand(1).SetNoDataValue(nodata)
     root = ET.fromstring(base.GetMetadata('xml:VRT')[0])
     base = None
     for tag in ('MaskBand', 'OverviewList'):
@@ -523,7 +572,7 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
             for child in el.findall(tag):
                 el.remove(child)
     type_name = gdal.GetDataTypeName(dtype)
-    if kind != 'band':
+    if kind in ('mask', 'solid'):
         bands.append(ET.SubElement(root, 'VRTRasterBand', dataType=type_name, band=str(n_out)))
         ET.SubElement(bands[-1], 'ColorInterp').text = 'Alpha'
     packed = src.GetMetadataItem('COMPRESSION', 'IMAGE_STRUCTURE')
@@ -536,7 +585,7 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
 
     def fill(into, corner, inside, line):
         for i, el in enumerate(into, 1):
-            alpha = i == n_out and kind != 'band'
+            alpha = i == n_out and kind in ('mask', 'solid')
             _add_sources(el, name, ('mask,1' if kind == 'mask' else 1) if alpha else i, full, inside, corner,
                          solid=alpha and kind == 'solid')
             _add_sources(el, tmp_path, i, (tw, th, type_name, 256, 256), line, corner, places)
@@ -552,8 +601,10 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
             a, b = max(x0, i * side), max(y0, j * side)
             c, d = min(x1, (i + 1) * side), min(y1, (j + 1) * side)
             part = ET.Element('VRTDataset', rasterXSize=str(c - a), rasterYSize=str(d - b))
-            fill([ET.SubElement(part, 'VRTRasterBand', dataType=type_name, band=str(k)) for k in range(1, n_out + 1)],
-                 (a, b), *both)
+            into = [ET.SubElement(part, 'VRTRasterBand', dataType=type_name, band=str(k)) for k in range(1, n_out + 1)]
+            if nodata is not None:                                      # between the sources
+                ET.SubElement(into[0], 'NoDataValue').text = bands[0].findtext('NoDataValue')
+            fill(into, (a, b), *both)
             part_name = '/vsimem/ro_part_{}_{}_{}.vrt'.format(group, i, j)
             gdal.FileFromMemBuffer(part_name, ET.tostring(part))
             for k, el in enumerate(bands, 1):

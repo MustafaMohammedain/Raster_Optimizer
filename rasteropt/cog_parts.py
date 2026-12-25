@@ -22,7 +22,8 @@ from array import array
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from . import pyramid
+from . import pyramid, verify
+from .image_clip import own_core
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -96,10 +97,12 @@ def _tiles(data):
 
 # ── the pieces ────────────────────────────────────────────────────────────────
 class _Encoder:
-    """Has GDAL encode squares of one image. ``source``: full size or one level, with the alpha band last."""
+    """Has GDAL encode squares of one image, full size or a level, with the alpha band last, or of a DEM with ``nodata``.
+    ``exact``: decode each square again and raise verify.NoDataChanged when lossy LERC moved a NoData pixel."""
 
-    def __init__(self, bands, dtype, as_mask, colors, options):
-        self.bands, self.dtype, self.as_mask, self.colors = bands, dtype, as_mask, colors
+    def __init__(self, bands, dtype, as_mask, colors, options, nodata=None, exact=False):
+        self.bands, self.dtype, self.as_mask, self.colors, self.nodata = bands, dtype, as_mask, colors, nodata
+        self.exact = exact and nodata is not None
         self.options = [o for o in options if o.split('=')[0] not in ('OVERVIEWS', 'BIGTIFF', 'NUM_THREADS', 'SPARSE_OK')]
         self.options += ['OVERVIEWS=NONE', 'BIGTIFF=YES', 'NUM_THREADS=1']
         self.local, self.opened, self.lock = threading.local(), [], threading.Lock()
@@ -125,6 +128,10 @@ class _Encoder:
         mem = gdal.GetDriverByName('MEM').Create('', across, down, shown, self.dtype)
         for i in range(shown):
             mem.GetRasterBand(i + 1).SetColorInterpretation(self.colors[i])
+        if self.nodata is not None:
+            mem.GetRasterBand(1).SetNoDataValue(self.nodata)
+            if ds is None:
+                mem.GetRasterBand(1).Fill(self.nodata)
         if ds is not None:
             mem.WriteRaster(0, 0, across, down, ds.ReadRaster(x, y, w, h, band_list=list(range(1, shown + 1)), **shrink))
         if self.as_mask:
@@ -136,9 +143,20 @@ class _Encoder:
         try:
             if gdal.GetDriverByName('COG').CreateCopy(path, mem, options=self.options) is None:
                 raise NotPossible('GDAL could not encode a part')
+            if self.exact:
+                self._compare(mem, path)
             return _read(path)
         finally:
             gdal.Unlink(path)
+
+
+    def _compare(self, mem, path):
+        import numpy as np
+        kind = pyramid.NUMPY[self.dtype]
+        nodata = np.array([self.nodata]).astype(kind)[0]                # as stored: 9999.1 is 9999.0996 in the pixels
+        before, after = (np.frombuffer(ds.ReadRaster(), kind) == nodata for ds in (mem, gdal.Open(path)))
+        if not np.array_equal(before, after):
+            raise verify.NoDataChanged('NoData pixels no longer hold {:g}'.format(self.nodata))
 
 
 class Ready:
@@ -149,13 +167,13 @@ class Ready:
     pyramid.build() has just read for the first level, and write() only puts them in place. A square that is not here
     (nothing obliges take() to succeed) is encoded there as before, from the source."""
 
-    def __init__(self, path, xml, bands, dtype_name, as_mask, rects, blocksize, options):
+    def __init__(self, path, xml, bands, dtype_name, as_mask, rects, blocksize, options, nodata=None, exact=False):
         full = gdal.Open(xml)
         self.size = full.RasterXSize, full.RasterYSize
         colors = [full.GetRasterBand(i).GetColorInterpretation() for i in range(1, bands + 1)]
-        self.path, self.side, self.problem = path, max(SIDE, blocksize), None
+        self.path, self.side, self.problem, self.moved = path, max(SIDE, blocksize), None, None
         self.squares, self.index, self.end = _squares(rects, self.side), {}, 0
-        self.encoder = _Encoder(bands, gdal.GetDataTypeByName(dtype_name), as_mask, colors, options)
+        self.encoder = _Encoder(bands, gdal.GetDataTypeByName(dtype_name), as_mask, colors, options, nodata, exact)
         self.fits = xml, as_mask, blocksize, self.encoder.options
         self.lock, self.file = threading.Lock(), open(path, 'wb', buffering=4 << 20)
 
@@ -176,6 +194,8 @@ class Ready:
                         self.file.write(b''.join(piece for piece, _spots in tiles))
                         self.index[spot] = self.end, len(sizes) // len(tiles), sizes
                         self.end += sum(sizes) + 8 * len(sizes)
+            except verify.NoDataChanged as exc:
+                self.problem = self.moved = exc
             except Exception as exc:                                    # e.g. the drive is full: go on without
                 self.problem = str(exc) or type(exc).__name__
 
@@ -329,10 +349,10 @@ class _Layout:
 
 
 def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, options, threads=None, sparse=False,
-          cancelled=lambda: False, progress=lambda part: None, ready=None):
-    """Write the VRT ``xml`` (full size, alpha band last) with its levels ``files`` to the COG ``path``. ``rects``:
-    the parts of it that hold image, ``ready``: its tiles that are already there (Ready). Returns facts for the log, or
-    None after a cancel."""
+          cancelled=lambda: False, progress=lambda part: None, ready=None, nodata=None, exact=False):
+    """Write the VRT ``xml`` (full size, alpha band last, or a DEM with ``nodata``) with its levels ``files`` to the COG
+    ``path``. ``rects``: the parts of it that hold image, ``ready``: its tiles that are already there (Ready), ``exact``:
+    as in _Encoder. Returns facts for the log, or None after a cancel."""
     try:
         import numpy as np
     except ImportError:
@@ -354,7 +374,7 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
     folder = '/vsimem/ro_cog_{}'.format(uuid.uuid4().hex)
     template = _template(xml, bands, dtype_name, as_mask, blocksize, options, folder)
     layout = _Layout(template, sizes, blocksize)
-    encoder = _Encoder(bands, gdal.GetDataTypeByName(dtype_name), as_mask, colors, options)
+    encoder = _Encoder(bands, gdal.GetDataTypeByName(dtype_name), as_mask, colors, options, nodata, exact)
     small = encoder.square(None, 0, 0, blocksize, blocksize)
     blank, blank_spots = _tiles(small)[0]
     tables = lambda data: [bytes(data[t[347][3]:t[347][3] + t[347][2]]) for _at, t in _directories(data) if 347 in t]
@@ -373,9 +393,16 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
                       if x * pyramid.WINDOW < sizes[k][0] and y * pyramid.WINDOW < sizes[k][1]}
         windows = {(x // 2, y // 2) for x, y in windows}
     total, done, kept, used = sum(len(s) for s in squares), 0, 0, []
-    run = blank * 256
 
-    with open(path, 'wb', buffering=8 << 20) as out, ThreadPoolExecutor(threads) as pool:
+    def empties(w, h):
+        """Empty tiles of a size, {(on the right edge, on the lower edge): (bytes, places)}. The part of a tile that lies
+        outside is 0, which is not empty in a DEM."""
+        right, low = w % blocksize or blocksize, h % blocksize or blocksize
+        if nodata is None:
+            return dict.fromkeys(((0, 0), (0, 1), (1, 0), (1, 1)), (blank, blank_spots))
+        return {(i, j): _tiles(encoder.square(None, 0, 0, (blocksize, right)[i], (blocksize, low)[j]))[0] for i in (0, 1) for j in (0, 1)}
+
+    with open(path, 'wb', buffering=8 << 20) as out, ThreadPoolExecutor(threads, initializer=own_core) as pool:
         out.write(layout.head)
         out.write(bytes(layout.start - len(layout.head)))
         at = layout.start
@@ -384,19 +411,26 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
         try:
             for k in reversed(range(len(sizes))):                       # the smallest size comes first
                 (w, h), (across, down) = sizes[k], layout.grid[k]
-                spots = np.zeros((down, across, len(blank_spots)), dtype=np.uint64)
+                spots, nothing = np.zeros((down, across, len(blank_spots)), dtype=np.uint64), empties(w, h)
+                runs = {key: piece * 256 for key, (piece, _numbers) in nothing.items()}
+                left_out = {piece for piece, _numbers in nothing.values()} if sparse else ()
 
                 def fill(row, a, b):
                     """Empty tiles a to b of a row."""
                     nonlocal at
-                    if b > a and not sparse:
-                        for i, number in enumerate(blank_spots):
-                            spots[row, a:b, i] = (at + number + np.arange(b - a, dtype=np.uint64) * len(blank)
-                                                  if i % 2 == 0 else number)
-                        for _ in range((b - a) // 256):
-                            out.write(run)
-                        out.write(blank * ((b - a) % 256))
-                        at += (b - a) * len(blank)
+                    if b <= a or sparse:
+                        return
+                    low, last = int(row == down - 1), min(b, across - 1)
+                    for first, end, key in ((a, last, (0, low)), (max(a, last), b, (1, low))):
+                        (piece, numbers), n = nothing[key], end - first
+                        if n > 0:
+                            for i, number in enumerate(numbers):
+                                spots[row, first:end, i] = (at + number + np.arange(n, dtype=np.uint64) * len(piece)
+                                                            if i % 2 == 0 else number)
+                            for _ in range(n // 256):
+                                out.write(runs[key])
+                            out.write(piece * (n % 256))
+                            at += n * len(piece)
 
                 def rows(y, found):
                     """The rows of tiles of one row of squares, in the order of the file."""
@@ -410,7 +444,7 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
                             fill(row, col, x * per)
                             for c in range(n):
                                 piece, numbers = tiles[r * n + c]
-                                if sparse and piece == blank:
+                                if piece in left_out:
                                     continue
                                 out.write(piece)
                                 for i, number in enumerate(numbers):
