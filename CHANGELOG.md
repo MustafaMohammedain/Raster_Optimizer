@@ -9,6 +9,10 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **Clipping an image with transparency no longer copies it.** Only the windows on the clip line are rewritten, the
   inside is read from the source and the outside is skipped. This is used at any size. A new pixel size, the
   black-border mask, "all touched" and rotated rasters still use the warp; the log says why.
+- **Large DEMs and DSMs go the same way, from 500 megapixels on.** Before, the whole crop was copied first, 2.6 TB for a DSM
+  of 842,975 x 835,537 px, or a warp took over that would have run for days. A test DSM of that size, with 0.1 % data, took
+  1 min 53 s with a clip on a 2-core machine. A dense one of 528 megapixels took 20 s instead of 29 s.
+- **LERC: NoData is checked while the tiles are written**, in the overviews too, not in a second pass over both files.
 - **Empty parts are skipped, with or without a clip.** From 500 megapixels on, fully transparent tiles are found from
   their bytes, and the overviews are built only where there is image, on all processor cores.
 - **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
@@ -24,7 +28,9 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **The space on the drive is checked before the long steps**, with room for the temporary files. A run that cannot fit
   stops with the numbers instead of failing at the end.
 - **Temporary rasters go to a local drive when the output is on a network drive** and there is room. `--temp-folder`
-  on the command line sets another folder.
+  on the command line sets another folder. When the output drive is too full for them, another local drive is used.
+- **Too little memory makes a run slower, not fail.** The piece that found none is done again on its own, and fewer run at
+  the same time from then on.
 - On a 2-core machine, an ortho of 477,328 x 1,566,684 px that is almost all empty took 7 min 55 s with a clip. A
   11.7-gigapixel one with 4.9 % image took 57 s.
 - **A clip layer in another coordinate system follows the curve of its edges.** It was off by up to 0.3 m along a 6 km
@@ -32,6 +38,16 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **A clip keeps the holes of an internal mask.** They came out opaque.
 
 ### Fixed
+- **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
+  restart, whatever was set by then. Each file now has its compression in the table.
+- **The batch bar, the number of files and the time cover the whole run.** With files of different settings they covered
+  only the group at work: 100 % while the last file was at 11 %.
+- **Temporary files are removed after a forced stop, a crash or a power cut too**, at the latest when the next run or the
+  app starts. The log says how much was removed.
+- **A finished file is not thrown away when the output cannot be replaced**, for example because it is open in QGIS. It
+  stays next to it under a name with the time.
+- **Averages in overviews of DEMs are exact when a size is odd.** GDAL's own overviews miss a part of a pixel in one row out of
+  256; on rough ground that was up to 0.6 m. For rasters from 500 megapixels on.
 - **No dark dotted edge in the overviews of JPEG files with transparency.** From the second level on, about 12 % of the
   pixels along the edge were almost black (GDAL 3.13, in 1.3.0 and before). The full-size image was always right.
 - **"Non-square pixels" goes by the size on the ground.** An ortho in degrees with square pixels always got this warning,

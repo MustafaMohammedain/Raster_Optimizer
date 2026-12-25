@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, verify
+from . import leftovers, prepare, verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
@@ -336,6 +336,24 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
     return out_paths, skipped, same_errors
 
 
+def save_output(tmp_path, out_path, say):
+    """replace_output(), but a finished file is never thrown away: when the output cannot be replaced, on Windows because it
+    is open in another program, it stays under a name of its own. Returns the path it has."""
+    try:
+        replace_output(tmp_path, out_path)
+        return out_path
+    except OSError as exc:
+        base, ext = os.path.splitext(out_path)
+        kept = "{} {}{}".format(base, time.strftime("%H%M%S"), ext)
+        try:
+            replace_output(tmp_path, kept)
+        except OSError:
+            raise exc
+        say("  WARNING: {} could not be replaced ({}). Is it open in another program? The finished file is kept here: {}".format(
+            os.path.basename(out_path), exc.strerror or exc, kept))
+        return kept
+
+
 def replace_output(tmp_path, out_path):
     """Move a finished temporary output onto ``out_path``.
 
@@ -628,6 +646,7 @@ class RasterCompressor:
                 status = str(exc) or exc.__class__.__name__
                 fb.push_info("  ERROR: {}".format(status))
             elapsed = time.time() - t0
+            out_path = meta.get("output") or out_path
             fin_bytes = file_size_bytes(out_path) if status == "OK" else meta.get("attempted_bytes", 0)
             sv = compute_savings(orig_bytes, fin_bytes if status == "OK" else orig_bytes)
             if status == "OK":
@@ -772,6 +791,7 @@ class RasterCompressor:
                 threading.get_ident(),
             ),
         )
+        leftovers.note(tmp_path)
         set_local = getattr(gdal, "SetThreadLocalConfigOption", gdal.SetConfigOption)
         get_local = getattr(gdal, "GetThreadLocalConfigOption", gdal.GetConfigOption)
         try:
@@ -987,9 +1007,10 @@ class RasterCompressor:
                 )
 
             # Atomic rename onto final destination (stale side files of an old output removed)
-            replace_output(tmp_path, out_path)
+            saved_as = save_output(tmp_path, out_path, fb.push_info)
             fb.set_progress(100)
             return dict(
+                output=saved_as,
                 options=creation_opts,
                 dtype=dtype_name,
                 dims="{}x{}".format(width, height),

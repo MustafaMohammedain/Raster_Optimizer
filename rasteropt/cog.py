@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, pyramid, reproject, verify
+from . import leftovers, prepare, pyramid, reproject, verify
 from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.<NAME>)
     COMPRESS_NAMES, LOSSY, LERC_NAMES, RESAMPLING_NAMES, WARP_RESAMPLING_NAMES, WARP_RESAMPLING_GDAL,
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
@@ -28,7 +28,7 @@ from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
                      file_size_bytes, fmt_bytes, gather_inputs, lerc_refusal, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
                      max_error_setting, max_error_text, route_codec, FILE_UNITS)
-from .compress import replace_output
+from .compress import replace_output, save_output
 
 # Debug only: nothing is shown unless the host sets up logging.
 _log = logging.getLogger(__name__)
@@ -332,6 +332,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 fb.pushInfo('  ERROR: {}'.format(status))
                 fb.pushInfo('  Continuing with next file...')
             self._remove_all(self._tl.tmps, None)
+            out_path = info.get('output') or out_path
             elapsed = time.time() - t_file
             out_mb  = self._file_mb(out_path)
             if status == 'OK':
@@ -859,8 +860,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
 
         if build_ovr and parts and not self._cfg.get('web_tiles'):
-            self._check_space(src_ds, parts, cog_opts('none'), compress, blocksize, sparse_tiles, input_path, work_folder,
-                              output_folder, feedback)
+            work_folder = self._check_space(src_ds, parts, cog_opts('none'), compress, blocksize, sparse_tiles, input_path,
+                                            work_folder, output_folder, feedback)
             t0 = time.time()
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
             self._stage(feedback, 'Building overviews')
@@ -1062,6 +1063,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         tmp_out = os.path.join(
             os.path.dirname(os.path.abspath(output_path)),
             '.{}.ro_tmp_{}_{}.tif'.format(stem, os.getpid(), threading.get_ident()))
+        leftovers.note(tmp_out)
         expected = verify.snapshot(src_ds)
         alpha_to_mask = compress == 'JPEG' and alpha_last
         check_src = src_ds              # kept open to compare pixels after the write
@@ -1196,7 +1198,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             timings['check'] = time.time() - t_check
             self._step_done(feedback, 'Check', timings['check'])
 
-            replace_output(tmp_out, output_path)
+            output_path = save_output(tmp_out, output_path, feedback.pushInfo)
         except Exception:
             check_src = None            # Windows: an open file cannot be deleted
             self._remove_tmp_output(tmp_out)
@@ -1241,7 +1243,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(
             out_mb, ratio, src_mb))
         # what this file was written with, for the report: the settings on the screen may be others by then
-        return dict(compression=compress, verified=True, max_z_error=max_z_error if compress in LERC_NAMES else None,
+        return dict(output=output_path, compression=compress, verified=True, max_z_error=max_z_error if compress in LERC_NAMES else None,
                     written=dict(quality=jpeg_quality if compress in LOSSY else None, blocksize=blocksize,
                                  resampling=resampling if build_ovr else None,
                                  clip=os.path.basename(clip['path']) if clip else None,

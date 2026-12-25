@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import APP_TITLE, __version__, common, engine
+from . import APP_TITLE, __version__, common, engine, leftovers
 from .common import CREATE_NO_WINDOW, DEFAULT_FILTER, file_size_bytes, fmt_time, gather_inputs
 
 HERE = Path(__file__).resolve().parent
@@ -488,6 +488,12 @@ class Job:
             self._finish(0 if self.summary else 1, notify=False)
 
     def _finish(self, rc, notify=True):
+        # stopped by force or crashed: the engine could not remove its temporary files itself
+        told = leftovers.report(*leftovers.sweep(patience=15 if self.state in ("cancelling", "killed") else 0))
+        if told:
+            event_log("Cleaned up: " + told)
+            with self.lock:
+                self.lines.append(">>> Cleaned up: " + told)
         with self.lock:
             self.rc = rc
             self.ended = time.time()
@@ -810,6 +816,13 @@ class AppState:
         self.pending_paths = [os.path.normpath(p) for p in (initial_paths or []) if os.path.exists(p)]
         self.job = self._reattach()
         threading.Thread(target=self._init_engine, daemon=True).start()
+        threading.Thread(target=self._clean_up, daemon=True).start()
+
+    @staticmethod
+    def _clean_up():
+        told = leftovers.report(*leftovers.sweep())     # after a power cut or the Task Manager
+        if told:
+            event_log("Cleaned up: " + told)
 
     @staticmethod
     def _reattach():

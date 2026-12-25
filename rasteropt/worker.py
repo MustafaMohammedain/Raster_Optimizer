@@ -35,11 +35,18 @@ def run_worker(cfg_path):
         cfg = json.load(fh)
     mode = cfg.get("mode") or "cog"
     fb = PipeFeedback(cfg.get("cancel_file"), cfg.get("log_file"), cfg.get("stream_file"))
+    from . import leftovers
+    leftovers.start()
     try:
         if cfg.get("log_file"):
             fb.push_info("Log file: " + cfg["log_file"])
         if mode != "bench" and keep_system_awake():
             fb.push_info("Windows is kept awake until this batch ends (no idle sleep).")
+        if mode != "bench":
+            inputs = [os.path.dirname(os.path.abspath(p)) for p in cfg.get("input_files") or []] + list(cfg.get("input_folders") or [])
+            told = leftovers.report(*leftovers.sweep([cfg["output_folder"]] if cfg.get("output_folder") else inputs))
+            if told:
+                fb.push_info("Cleaned up: " + told)
         try:
             _load_gdal()
         except Exception as exc:
@@ -77,6 +84,7 @@ def run_worker(cfg_path):
             return 3            # finished, but some files failed
         return 0 if (ok or skipped) else 1
     finally:
+        leftovers.end()
         fb.close()
 
 

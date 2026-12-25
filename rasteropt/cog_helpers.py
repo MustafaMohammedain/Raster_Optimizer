@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from . import cog_parts, image_clip, parts_size, pyramid, verify
+from . import cog_parts, image_clip, leftovers, parts_size, pyramid, verify
 from .cog_base import COGError, LOSSY
 from .common import TEMP_MARKERS, drive_kind, file_size_bytes
 
@@ -141,7 +141,8 @@ class HelperMixin:
             pass
 
     def _check_space(self, src_ds, parts, options, compress, blocksize, sparse, input_path, work_folder, output_folder, feedback):
-        """Measure what a very large image will take before its long steps start, and stop when it cannot fit."""
+        """Measure what a very large image will take before its long steps start, and stop when it cannot fit. Returns the
+        folder for the temporary files: ``work_folder``, or one on another local drive when that one is too full."""
         n = src_ds.RasterCount
         cutter = image_clip.Cutter(src_ds, None, image_clip.heights(src_ds))
         try:
@@ -150,7 +151,7 @@ class HelperMixin:
                                      sparse=sparse, zstd=self._zstd_available())
         except Exception as exc:
             feedback.pushInfo('  Space     : not measured ({})'.format(exc))
-            return
+            return work_folder
         finally:
             cutter.close()
         gb = lambda n: '{:.1f} GB'.format(n / 1024.0 ** 3) if n >= 1024 ** 3 else '{:.0f} MB'.format(n / 1024.0 ** 2)
@@ -159,6 +160,20 @@ class HelperMixin:
         same = drive(work_folder) == drive(output_folder)
         feedback.pushInfo('  Space     : the output takes about {} ({} of it empty tiles), its overviews need about {} for a while{}'.format(
             gb(got['bytes']), gb(got['empty_bytes']), gb(got['temp_bytes']), '' if free is None else '; {} free'.format(gb(free * 1048576.0))))
+        room = lambda folder: (self._free_disk_mb(folder) or 0) * 1048576.0
+        if same and free is not None and room(output_folder) < (got['bytes'] + got['temp_bytes']) * 1.15:
+            # the overviews can wait on another drive of this PC: where the original is, or where Windows keeps such files
+            others = [f for f in (os.path.join(tempfile.gettempdir(), 'raster_optimizer'), os.path.dirname(os.path.abspath(input_path)))
+                      if drive(f) != drive(output_folder) and drive_kind(f) != 'network']
+            for folder in others:
+                try:
+                    os.makedirs(folder, exist_ok=True)
+                except OSError:
+                    continue
+                if room(folder) >= got['temp_bytes'] * 1.15 + (5 << 30) and room(output_folder) >= got['bytes'] * 1.02:
+                    feedback.pushInfo('  Temporary : {} ({} is too full for them)'.format(folder, output_folder))
+                    work_folder, same = folder, False
+                    break
         for folder, need in ([(output_folder, got['bytes'] + got['temp_bytes'])] if same else
                              [(output_folder, got['bytes']), (work_folder, got['temp_bytes'])]):
             free = self._free_disk_mb(folder)
@@ -176,12 +191,13 @@ class HelperMixin:
         if os.environ.get('RASTEROPT_COG_PARTS', '1') == '0' or blocksize > 2 * pyramid.WINDOW or drive_kind(work_folder) == 'network' or (
                 drive(work_folder) == drive(input_path) and compress not in LOSSY
                 and 2 * got['ready_bytes'] > file_size_bytes(input_path)):
-            return
+            return work_folder
         free, need = self._free_disk_mb(work_folder), got['temp_bytes'] + (got['bytes'] if same else 0) + got['ready_bytes']
         parts['once'] = free is not None and free * 1048576.0 >= need * 1.15
         feedback.pushInfo('  Reading   : ' + (
             'once, the finished tiles (about {}) wait in the temporary folder'.format(gb(got['ready_bytes'])) if parts['once'] else
             'twice, for the overviews and for the full size ({} of free space would make it once)'.format(gb(need * 1.15))))
+        return work_folder
 
     def _write_parts(self, path, parts, options, sparse, feedback):
         """Write the COG with cog_parts.py. False when the COG driver has to do it."""
@@ -221,6 +237,7 @@ class HelperMixin:
         sizes = pyramid.level_sizes(w, h, blocksize)
         files = ['{}{}.tif'.format(prefix, i + 1) for i in range(len(sizes))]
         self._tl.tmps += files + [prefix + '.tiles']
+        leftovers.note(*files, prefix + '.tiles')
         cleanup += files + [prefix + '.tiles']
         dtype, ready, nodata = src_ds.GetRasterBand(1).DataType, None, image_clip.heights(src_ds)
         try:

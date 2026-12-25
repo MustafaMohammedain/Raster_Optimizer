@@ -7,7 +7,7 @@ import tempfile
 import time
 import uuid
 
-from . import image_clip, parts_size, verify
+from . import image_clip, leftovers, parts_size, verify
 from .cog_base import LOSSY, COGError
 from .common import _log
 
@@ -266,6 +266,7 @@ class ClipMixin:
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(tmp_path)
+        leftovers.note(tmp_path)
         out = None
         feedback.pushInfo('  Clipping  : {} polygon(s) from "{}", outside {} (fast: only the clip line is rewritten)...'.format(
             n_poly, layer_label, 'transparent' if nodata is None else 'NoData = {}'.format(nodata)))
@@ -362,6 +363,7 @@ class ClipMixin:
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(tmp_path)        # let GDAL create it fresh
+        leftovers.note(tmp_path)
         retiled, warp_src, vrt = None, src_ds, None
         try:
             retiled = self._retile_for_warp(src_ds, opts, tmp_co, output_folder, feedback)
@@ -433,6 +435,7 @@ class ClipMixin:
         fd, path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(path)
+        leftovers.note(path)
         try:
             with self._threaded_reads():
                 ds = gdal.Translate(path, src_ds, options=gdal.TranslateOptions(
@@ -633,6 +636,7 @@ class ClipMixin:
         fd, tmp_path = tempfile.mkstemp(prefix='~cog_clip_', suffix='.tif', dir=output_folder)
         os.close(fd)
         os.remove(tmp_path)
+        leftovers.note(tmp_path)
         co = ['TILED=YES', 'BLOCKXSIZE=512', 'BLOCKYSIZE=512', 'BIGTIFF=YES' if need_mb > 3500 else 'BIGTIFF=IF_SAFER']
         if packed:
             co += ['COMPRESS=ZSTD', 'ZSTD_LEVEL=1', 'NUM_THREADS=ALL_CPUS']

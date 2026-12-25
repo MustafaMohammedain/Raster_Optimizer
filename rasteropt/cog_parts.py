@@ -23,7 +23,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from . import pyramid, verify
-from .image_clip import own_core
+from .image_clip import out_of_memory, own_core
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -247,7 +247,8 @@ def _squares(rects, side):
 
 
 def _in_order(pool, work, items, ahead, cancelled):
-    """Results of ``work(item)`` in the order of ``items``, ``ahead`` of them started early."""
+    """Results of ``work(item)`` in the order of ``items``, ``ahead`` of them started early. One that finds no memory is
+    done again on its own, as in image_clip.several()."""
     items, waiting = iter(items), deque()
     while True:
         while len(waiting) < ahead and not cancelled():
@@ -258,6 +259,11 @@ def _in_order(pool, work, items, ahead, cancelled):
         if not waiting:
             return
         item, job = waiting.popleft()
+        exc = job.exception()
+        if exc is not None and out_of_memory(exc):
+            for _item, other in waiting:
+                other.exception()                                       # waits for it
+            ahead, job = max(1, ahead // 2), pool.submit(work, item)
         yield item, job.result()
 
 

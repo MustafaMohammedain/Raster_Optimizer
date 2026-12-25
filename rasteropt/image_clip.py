@@ -42,22 +42,42 @@ def own_core():
         gdal.SetThreadLocalConfigOption('GDAL_NUM_THREADS', '1')
 
 
+def out_of_memory(exc):
+    """True for Python's own error and for what GDAL says: "cannot allocate 68161536 bytes", "bad allocation"."""
+    text = str(exc).lower()
+    short = isinstance(exc, MemoryError) or 'out of memory' in text or 'allocat' in text
+    if short:
+        exc.__traceback__ = exc.__context__ = None                      # they keep the rasters of the failed attempt in memory
+    return short
+
+
 def several(work, items, threads, cancelled=lambda: False):
     """Results of ``work(item)`` as they get ready, ``threads`` at a time. Few are held in memory; after a cancel no
-    new ones start."""
-    items, running = iter(items), set()
+    new ones start. An item that finds no memory is done again on its own when the others are through, and from then on
+    half as many run at once: another program may have taken the memory that was free at the start."""
+    items, running, again, most = iter(items), {}, [], threads
     with ThreadPoolExecutor(threads, initializer=own_core) as pool:
         while True:
-            while len(running) < threads * 2 and not cancelled():
+            while len(running) < (most * 2 if most == threads else most) and not again and not cancelled():
                 item = next(items, None)
                 if item is None:
                     break
-                running.add(pool.submit(work, item))
+                running[pool.submit(work, item)] = item
             if not running:
-                return
-            finished, running = wait(running, return_when=FIRST_COMPLETED)
+                if not again or cancelled():
+                    return
+                yield pool.submit(work, again.pop()).result()           # alone; when that fails too, it is an error
+                continue
+            finished, _others = wait(running, return_when=FIRST_COMPLETED)
             for job in finished:
-                yield job.result()
+                item, exc = running.pop(job), job.exception()
+                if exc is None:
+                    yield job.result()
+                elif out_of_memory(exc):
+                    again.append(item)
+                    most = max(1, min(most, len(running) + 1) // 2)
+                else:
+                    raise exc
 
 
 class NotPossible(Exception):
