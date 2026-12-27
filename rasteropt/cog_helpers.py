@@ -68,10 +68,14 @@ class HelperMixin:
                             os.path.basename(p), exc))
 
     @staticmethod
-    def _stage(feedback, text):
+    def _stage(feedback, text, step=None, steps=None):
+        """``step`` of ``steps``: only for large rasters, whose steps are known and take long."""
         set_stage = getattr(feedback, 'setStage', None)
         if set_stage:
             set_stage(text)
+        set_step = getattr(feedback, 'set_step', None)
+        if set_step and steps:
+            set_step(step, steps)
 
     def _write_progress(self, output_path, feedback):
         """
@@ -204,7 +208,8 @@ class HelperMixin:
         if os.environ.get('RASTEROPT_COG_PARTS', '1') == '0':
             feedback.pushInfo('  Tiles     : written by GDAL (RASTEROPT_COG_PARTS=0)')
             return False
-        self._stage(feedback, 'Writing COG')
+        steps = getattr(self._tl, 'steps', None)
+        self._stage(feedback, 'Writing COG', steps and steps - 1, steps)
         self._progress_cb(0, '', feedback)
         try:
             facts = cog_parts.write(path, options=options, sparse=sparse, cancelled=feedback.isCanceled,
@@ -283,6 +288,9 @@ class HelperMixin:
         """
         if feedback is not None:
             feedback.setProgress(int(complete * 100))
+            set_part = getattr(feedback, 'set_part', None)
+            if set_part:
+                set_part(complete)
             if feedback.isCanceled():
                 return 0
         return 1

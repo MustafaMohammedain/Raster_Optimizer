@@ -442,8 +442,13 @@ function renderJob() {
     const overall = Math.min(100, Math.round(((done + (j.pct || 0) / 100) / tot) * 100));
     const step = Math.round(Math.max(0, Math.min(100, j.pct || 0)));
     $('#progName').textContent = j.file_name || 'Working…';
-    $('#progFileNo').textContent = j.file_name ? `File ${Math.min(done + 1, tot)} of ${tot} · ` : '';
+    const no = [j.file_name && (tot > 1 || !j.steps) && `File ${Math.min(done + 1, tot)} of ${tot}`, j.steps && `Step ${j.step} of ${j.steps}`].filter(Boolean);
+    $('#progFileNo').textContent = no.map(t => t + ' · ').join('');
     $('#stageTxt').textContent = j.stage || 'Processing';
+    $('.pg-name').classList.toggle('long', no.length > 1);
+    const left = j.state === 'running' && j.steps ? timeLeft(j.left) : '';
+    $('#leftTxt').hidden = !left;
+    $('#leftTxt').textContent = left && `${left} left in this step`;
     $('#progPct').textContent = `${overall}%`;
     $('#barAll').setAttribute('aria-valuenow', overall);
     $('#barAll i').style.width = `${overall}%`;

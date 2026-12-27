@@ -14,6 +14,7 @@ Protocol lines written by a worker on stdout (one per line)::
     P|percent              progress of the current file / step (0-100)
     F|done|count|index|nm  a new file started (index = input index or empty)
     S|stage                stage label of the current file
+    T|step|steps|seconds   step of a large raster and the time left in it (empty: not known)
     R|{json}               one result row (file result or benchmark row)
     D|ok|count|skipped     batch finished
 """
@@ -532,6 +533,31 @@ def reconfigure_utf8():
 
 
 # ── worker -> server feedback protocol ────────────────────────────────────────
+class TimeLeft:
+    """How long the step at work still takes, from its own speed lately. Speeds of earlier runs are not used: from one
+    raster to another they were wrong by up to 6 times."""
+    WAIT_S, WAIT_PART = 20.0, 0.02      # the start says little about the speed
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.began, self.seen = clock, clock(), []
+
+    def feed(self, part):
+        """``part``: 0 to 1 of the step. Seconds left, or None when that cannot be said yet."""
+        now, part = self.clock(), min(1.0, max(0.0, float(part)))
+        if not self.seen or now - self.seen[-1][0] >= 1:
+            self.seen.append((now, part))
+            if len(self.seen) > 600:                                    # a step of hours: every second one is enough
+                del self.seen[1::2]
+        gone = now - self.began
+        if gone < self.WAIT_S or part < self.WAIT_PART:
+            return None
+        since = now - max(self.WAIT_S, gone * 0.4)
+        at, before = next((s for s in self.seen if s[0] >= since), self.seen[-1])
+        if at >= now or before >= part:                                 # no news: by the average of the whole step
+            at, before = self.began, 0.0
+        return (1.0 - part) * (now - at) / (part - before)
+
+
 class PipeFeedback:
     """Emits the tagged stdout protocol plus an optional log and stream file.
 
@@ -551,6 +577,7 @@ class PipeFeedback:
         self._last_check = 0.0
         self._last_pct = -1
         self._stage = None
+        self._step = None               # (step, steps) of a large raster
         self._pipe_ok = True
         self.failed = 0                 # file rows whose status is an error
         self.on_result = None           # called with each result row before it is sent
@@ -612,8 +639,22 @@ class PipeFeedback:
 
     def set_stage(self, text):
         if text != self._stage:
-            self._stage = text
+            self._stage, self._step = text, None
             self._emit("S|" + str(text))
+
+    def set_step(self, step, steps):
+        """Which step of a large raster the stage is; its time left follows from set_part()."""
+        self._step, self._left, self._told = (step, steps), TimeLeft(), time.monotonic()
+        self._emit("T|{}|{}|".format(step, steps))
+
+    def set_part(self, part):
+        """The same as set_progress, but exact: 0 to 1."""
+        if self._step is None:
+            return
+        left = self._left.feed(part)
+        if left is not None and time.monotonic() - self._told >= 5:
+            self._told = time.monotonic()
+            self._emit("T|{}|{}|{:.0f}".format(*self._step, left))
 
     def file_result(self, result):
         if isinstance(result, dict) and "status" in result and result.get("status") not in self.OK_STATUSES:

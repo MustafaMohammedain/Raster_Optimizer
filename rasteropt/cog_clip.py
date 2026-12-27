@@ -270,6 +270,8 @@ class ClipMixin:
         out = None
         feedback.pushInfo('  Clipping  : {} polygon(s) from "{}", outside {} (fast: only the clip line is rewritten)...'.format(
             n_poly, layer_label, 'transparent' if nodata is None else 'NoData = {}'.format(nodata)))
+        crop = (window[2] - window[0]) * (window[3] - window[1])
+        self._tl.steps = 5 if getattr(self._tl, 'by_steps', False) and crop >= self._parts_min_px() and self._large_image(src_ds) else None
         try:
             out, facts = image_clip.clip(
                 src_ds, *vector, window, tmp_path, zstd=self._zstd_available(), free_mb=self._free_disk_mb(output_folder),
@@ -318,9 +320,10 @@ class ClipMixin:
             if gdal.GetCacheMax() > mb << 20:
                 gdal.SetCacheMax(mb << 20)
                 feedback.pushInfo('  GDAL cache : {} MB (the image is read in parts)'.format(mb))
-        self._stage(feedback, 'Looking for empty tiles')
+        steps = getattr(self._tl, 'steps', None)
+        self._stage(feedback, 'Looking for empty tiles', 1, steps)
         filled = image_clip.Filled(src_ds, feedback.isCanceled, lambda part: self._progress_cb(part, '', feedback))
-        self._stage(feedback, stage)
+        self._stage(feedback, stage, 2 if steps == 5 else 1, steps)
         self._progress_cb(0, '', feedback)
         if filled.found:
             feedback.pushInfo('  Empty     : {:.1f}% of the source tiles are empty (found in {}, {:,.0f} MB read)'.format(
@@ -330,6 +333,7 @@ class ClipMixin:
     def _skip_empty(self, src_ds, feedback):
         """Without a clip: the same image without its empty tiles, or None when that does not work here."""
         t0 = time.time()
+        self._tl.steps = 4 if getattr(self._tl, 'by_steps', False) else None
         try:
             filled = self._empty_tiles(src_ds, feedback, 'Reading source')
             out, facts = image_clip.clip(src_ds, None, None, None, (0, 0, src_ds.RasterXSize, src_ds.RasterYSize), None,

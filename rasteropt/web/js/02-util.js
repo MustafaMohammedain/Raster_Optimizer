@@ -169,6 +169,17 @@ function fmtTime(s) {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
+// Seconds left, no finer than such an estimate can be: 'About 12 min', 'About 2 h 10 min'. '' when it is not known.
+function timeLeft(s) {
+  if (s == null || !isFinite(s)) return '';
+  let m = Math.round(s / 60);
+  if (m < 1) return 'Less than a minute';
+  if (m > 20) m = Math.round(m / 5) * 5;
+  if (m >= 120) m = Math.round(m / 10) * 10;
+  const h = Math.floor(m / 60);
+  return `About ${[h && `${h} h`, m % 60 && `${m % 60} min`].filter(Boolean).join(' ')}`;
+}
+
 function fmtArea(sqkm) {
   if (sqkm == null || !isFinite(sqkm)) return '—';
   if (sqkm < 0.01) return `${Math.round(sqkm * 1e6).toLocaleString()} m²`;

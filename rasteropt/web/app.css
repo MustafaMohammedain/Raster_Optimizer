@@ -589,13 +589,14 @@ details.adv-sub[open]>summary{border-bottom:1px solid var(--rule)}
 .pg-bars .bar{height:8px}
 .pg-bars .bar.all>i{background:var(--brand)}
 .pg-name{flex:0 1 240px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.pg-name.long{flex-basis:290px}             /* "File 2 of 12 · Step 3 of 5 · Looking for empty tiles" */
 .pg-name b{font-size:var(--fs-3);font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pg-name>span{font-size:var(--fs-2);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .batchbar .runprog:not([hidden])~.runhint{display:none}
 /* no room for the name beside the bars: it goes above them, and the bars get a row of their own beside two buttons */
 @container (max-width:900px){
   .batchbar .runprog{flex-direction:column-reverse;align-items:stretch;gap:8px}
-  .pg-name{flex:none}
+  .pg-name,.pg-name.long{flex:none}
   .batchbar:has(.qnext:not([hidden])) .runprog{flex-basis:100%}
   .batchbar .qnext{flex:1 1 auto}
 }

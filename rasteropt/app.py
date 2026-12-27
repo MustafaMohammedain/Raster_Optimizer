@@ -396,6 +396,8 @@ class Job:
         self.file_idx = self.file_count = 0
         self.file_name, self.file_input_index = "", None
         self.stage = ""
+        self.step = self.steps = 0      # of a large raster, else 0
+        self.left = None                # seconds left in that step, when known
         self.state = "running"        # running | cancelling | killed | done | partial | failed | stopped
         self.summary = ""
         self.rc = None
@@ -541,8 +543,16 @@ class Job:
                 self.file_name = parts[3] if len(parts) > 3 else ""
                 self.pct = 0
                 self.stage = ""
+                self.step, self.steps, self.left = 0, 0, None
             elif tag == "S":
                 self.stage = rest
+                self.step, self.steps, self.left = 0, 0, None
+            elif tag == "T":
+                try:
+                    step, steps, left = rest.split("|")
+                    self.step, self.steps, self.left = int(step), int(steps), int(left) if left else None
+                except ValueError:
+                    pass
             elif tag == "R":
                 try:
                     self.results.append(json.loads(rest))
@@ -601,6 +611,7 @@ class Job:
             return dict(kind=self.kind, mode=self.mode, state=self.state, pct=self.pct,
                         file_idx=self.file_idx, file_count=self.file_count, file_name=self.file_name,
                         file_input_index=self.file_input_index, stage=self.stage,
+                        step=self.step, steps=self.steps, left=self.left,
                         results=list(self.results), summary=self.summary, rc=self.rc,
                         started=self.started, elapsed=(self.ended or now) - self.started,
                         log_file=self.log_file, inputs=self.inputs if since == 0 else None,

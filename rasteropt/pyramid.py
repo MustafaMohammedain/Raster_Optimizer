@@ -17,6 +17,7 @@ from .image_clip import empty_pixel, several
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
 WINDOW = 2048           # px of a level that one task writes; it reads twice as many each way
+LATER = 0.25            # time for a window of the later levels, which read small temporary files; the first level is 1 (measured: 0.02 to 0.37)
 MARGIN = 16             # px read around a window, more than the widest filter needs (Lanczos: 6)
 ON_OFF = bytes([0]) + bytes([255]) * 255
 RESAMPLE = {'NEAREST': 'near', 'BILINEAR': 'bilinear', 'CUBIC': 'cubic', 'CUBICSPLINE': 'cubicspline', 'LANCZOS': 'lanczos',
@@ -142,13 +143,13 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
             return x, y, nw, nh, data, alpha
 
         for got in several(shrink, sorted(todo, key=lambda s: (s[1], s[0])), threads, cancelled):
-            total += 1
+            total += 1 if source == xml else LATER
             if got and not cancelled():
                 x, y, nw, nh, data, alpha = got
                 out.WriteRaster(x, y, nw, nh, data, band_list=colors)
                 if alpha is not None:
                     out.GetRasterBand(bands).WriteRaster(x, y, nw, nh, alpha)
-            progress(total / float(max(1, sum(counts))))
+            progress(total / (counts[0] + LATER * sum(counts[1:])))
         out.FlushCache()
         out = None
         opened.clear()

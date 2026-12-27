@@ -721,6 +721,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # ── optional vector clip / black mask / resample (one warp pass) ─────
         warped = False
         self._tl.parts = None           # set when the image is read in parts (image_clip.py)
+        self._tl.steps = None           # how many steps this raster takes, when it is a large one
+        self._tl.by_steps = bool(build_ovr and pyramid.possible(resampling) and not self._cfg.get('web_tiles')
+                                 and not reproject.wanted(self._cfg))
         if clip or mask_black or active_resample:
             t0 = time.time()
             if clip and active_resample:
@@ -864,11 +867,13 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                             work_folder, output_folder, feedback)
             t0 = time.time()
             feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
-            self._stage(feedback, 'Building overviews')
+            steps = self._tl.steps
+            self._stage(feedback, 'Building overviews', steps and steps - 2, steps)
             write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, work_folder,
                                           cleanup, feedback, cog_opts('force'),
                                           verify.needs_nodata_check(src_ds, compress, max_z_error))
             use_force = write_src is not None
+            self._tl.steps = steps if use_force else None
             timings['ovr'] = time.time() - t0
             if use_force:
                 self._step_done(feedback, 'Pyramid', timings['ovr'])
@@ -1109,7 +1114,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             t_check = time.time()
             if build_ovr:
                 feedback.pushInfo('  Verifying output...')
-                self._stage(feedback, 'Verifying output')
+                self._stage(feedback, 'Verifying output', self._tl.steps, self._tl.steps)
                 chk = gdal.Open(tmp_out, gdal.GA_ReadOnly)
                 if chk is None:
                     raise COGError(
@@ -1173,7 +1178,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                 levels=' '.join(str(lv) for lv in ovr_levels)))
 
             # ── the file must still hold the same bands, georeferencing, NoData ─
-            self._stage(feedback, 'Checking output')
+            self._stage(feedback, 'Checking output', self._tl.steps, self._tl.steps)
             errors, warnings = verify.compare(expected, tmp_out, alpha_to_mask=alpha_to_mask,
                                               mask_expected=nodata_masked)
             for wmsg in warnings:
@@ -1186,7 +1191,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 raise COGError('Output check failed - {}. The output was not saved.'.format(wrong))
             moved = None
             if check_nodata and not feedback.isCanceled():
-                self._stage(feedback, 'Checking NoData pixels')
+                self._stage(feedback, 'Checking NoData pixels', self._tl.steps, self._tl.steps)
                 moved = verify.nodata_changed(check_src, tmp_out, feedback.isCanceled)
             check_src = None
             if feedback.isCanceled():

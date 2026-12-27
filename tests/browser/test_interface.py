@@ -396,18 +396,39 @@ class TestInterface(unittest.TestCase):
               ready() { S.job = null; S.runSet = new Set(); S.runForms = {}; setWsTab('setup'); },
               running() { S.runSet = new Set([fkey(f.path)]); S.runForms = { [fkey(f.path)]: { ...S.form } }; setWsTab('setup');
                 S.job = { state: 'running', mode: 'cog', kind: 'batch', file_name: f.name, stage: 'Clipping to polygons', pct: 37, results: [], file_count: 1, elapsed: 4050 }; },
-              queued() { this.running(); S.files.push({ path: dir + 'SITE-NORTH-A BLOCK 03_DSM.tif', name: 'SITE-NORTH-A BLOCK 03_DSM.tif' }); },
+              step() { this.running(); Object.assign(S.job, { stage: 'Looking for empty tiles', step: 1, steps: 5, left: 7900 }); },
+              several() { this.step(); Object.assign(S.job, { stage: 'Building overviews', step: 3, file_count: 12 }); },
+              queued() { this.step(); S.files.push({ path: dir + 'SITE-NORTH-A BLOCK 03_DSM.tif', name: 'SITE-NORTH-A BLOCK 03_DSM.tif' }); },
               results() { S.files.length = 1; const one = (name, status) => ({ name, input: dir + name, output: dir + name, mode: 'cog', status, verified: status === 'OK',
                   original_bytes: 32305000000, final_bytes: 241690000, reduction_pct: 99.3, elapsed: 1898 });
                 S.job = { ...S.job, state: 'done', file_count: 2, results: [one('SITE-NORTH-A BLOCK 01_DSM.tif', 'OK'), one('SITE-NORTH-A BLOCK 03_DSM.tif', 'ERROR: Not enough free space')] }; } };
             syncFormToDom(); }""")
-        for state in ("ready", "running", "queued", "results"):
+        for state in ("ready", "running", "step", "several", "queued", "results"):
             self.js("s => { show[s](); renderJob(); renderQueue(); if (s === 'results') setWsTab('results'); }", state)
             for size in ((1920, 1040), (1400, 950), (1366, 768), (1300, 950), (1100, 950), (1001, 900), (958, 980), (761, 700), (700, 800), (600, 800), (480, 800), (380, 700)):
                 with self.subTest(state=state, size=size):
                     self.page.set_viewport_size(dict(width=size[0], height=size[1]))
                     self.page.wait_for_timeout(200)
                     self.assertEqual(self.js(LAYOUT_FAULTS), [])
+
+    def test_time_left_in_a_step(self):
+        self.add("dem_m")
+        look = """more => { clearTimeout(_pollTimer); window.pollOnce = () => {};
+            S.job = { state: 'running', mode: 'cog', kind: 'batch', file_name: 'a.tif', stage: 'Building overviews', pct: 40, results: [], file_count: 1, elapsed: 90, ...more };
+            renderJob(); const left = $('#leftTxt'); return [$('#progFileNo').textContent + $('#stageTxt').textContent, left.hidden ? null : left.textContent]; }"""
+        step = dict(step=3, steps=5)
+        for more, line, left in (
+                (dict(), "File 1 of 1 · Building overviews", None),
+                (dict(step, left=None), "Step 3 of 5 · Building overviews", None),
+                (dict(step, left=20), "Step 3 of 5 · Building overviews", "Less than a minute left in this step"),
+                (dict(step, left=700), "Step 3 of 5 · Building overviews", "About 12 min left in this step"),
+                (dict(step, left=2300), "Step 3 of 5 · Building overviews", "About 40 min left in this step"),
+                (dict(step, left=7900), "Step 3 of 5 · Building overviews", "About 2 h 10 min left in this step"),
+                (dict(step, left=700, file_count=2), "File 1 of 2 · Step 3 of 5 · Building overviews", "About 12 min left in this step"),
+                (dict(step, left=700, state="cancelling"), "Step 3 of 5 · Building overviews", None),
+                (dict(step=0, steps=0, left=None), "File 1 of 1 · Building overviews", None)):
+            with self.subTest(more):
+                self.assertEqual(self.js(look, more), [line, left])
 
     def test_the_run_button_works_from_the_keyboard(self):
         self.add("rgb")
