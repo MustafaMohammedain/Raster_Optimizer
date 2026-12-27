@@ -44,6 +44,46 @@ print(json.dumps(out))
 """
 
 
+# What lies on something else, is cut off, or sticks out of its button in the window as it is now.
+LAYOUT_FAULTS = r"""() => {
+  const seen = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+  const shown = (r, e) => {                                // the part that its scroll boxes leave visible
+    const b = { l: Math.max(0, r.left), t: Math.max(0, r.top), r: Math.min(innerWidth, r.right), b: Math.min(innerHeight, r.bottom) };
+    for (let p = e; p; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible') {
+      const q = p.getBoundingClientRect();
+      b.l = Math.max(b.l, q.left); b.t = Math.max(b.t, q.top); b.r = Math.min(b.r, q.right); b.b = Math.min(b.b, q.bottom);
+    }
+    return b;
+  };
+  const onTop = (b, e) => document.elementsFromPoint((b.l + b.r) / 2, (b.t + b.b) / 2).includes(e);
+  const items = [], faults = [], texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const n = texts.currentNode, e = n.parentElement, name = n.textContent.trim().slice(0, 40);
+    if (!name || /SCRIPT|STYLE|OPTION/.test(e.tagName) || !seen(e)) continue;
+    const range = document.createRange(); range.selectNodeContents(n);
+    const r = range.getBoundingClientRect(), b = shown(r, e), button = e.closest('button')?.getBoundingClientRect();
+    if (b.r - b.l < 2 || b.b - b.t < 3 || !onTop(b, e)) continue;
+    items.push([name, b, e]);
+    if (button && (r.left < button.left - 1 || r.right > button.right + 1)) faults.push(name + ' is wider than its button');
+  }
+  for (const e of document.querySelectorAll('.qrow .codec')) if (seen(e)) items.push(['plan ' + e.textContent, shown(e.getBoundingClientRect(), e), e]);
+  for (const e of document.querySelectorAll('button')) {
+    if (!seen(e)) continue;
+    const r = e.getBoundingClientRect(), b = shown(r, e), name = e.getAttribute('aria-label') || e.textContent.trim();
+    if (!e.closest('.recipe') && b.b > b.t && b.r - b.l < r.width - 2) faults.push(name + ' is cut off');
+    const icon = e.querySelector('svg');
+    if (!icon || !seen(icon)) continue;
+    const i = shown(icon.getBoundingClientRect(), icon);
+    if (i.r - i.l > 3 && onTop(i, e)) items.push(['icon of ' + name, i, icon]);
+  }
+  items.forEach(([n1, a, e1], i) => items.slice(i + 1).forEach(([n2, b, e2]) => {
+    if (e1 !== e2 && Math.min(a.r, b.r) - Math.max(a.l, b.l) > 2 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 3) faults.push(n1 + ' lies on ' + n2);
+  }));
+  if (document.documentElement.scrollWidth > innerWidth) faults.push('the page is wider than the window');
+  return [...new Set(faults)];
+}"""
+
+
 @unittest.skipIf(sync_playwright is None, "Playwright is not installed")
 class TestInterface(unittest.TestCase):
     @classmethod
@@ -344,6 +384,30 @@ class TestInterface(unittest.TestCase):
         self.assertEqual(self.js("() => S.clipCheck.summary.outside"), 1)
         self.assertEqual(self.js(marked), {"rgb.tif": False})
         self.assertIn("Checked, 40% smaller", self.js("() => document.querySelector('#fileList .fc-st').textContent"))
+
+    def test_nothing_overlaps_at_any_window_size(self):
+        self.add("dem_m")
+        # a long name in a deep folder, being clipped, with a second raster waiting; polling is stopped so that it stays
+        self.js("""() => { clearTimeout(_pollTimer); window.pollOnce = () => {};
+            const f = S.files[0], info = S.finfo[fkey(f.path)], dir = 'N:\\\\SURVEYS WITH A LONG NAME\\\\2026\\\\DELIVERABLES\\\\';
+            f.path = dir + 'SITE-NORTH-A BLOCK 02_DSM.tif'; f.name = 'SITE-NORTH-A BLOCK 02_DSM.tif'; S.finfo[fkey(f.path)] = info;
+            Object.assign(S.form, { mode: 'cog', auto_route: false, compression: 'LERC_DEFLATE', quality_mode: 'lossy', max_z_error: 10, max_z_error_unit: 'cm' });
+            window.show = {
+              ready() { S.job = null; S.runSet = new Set(); S.runForms = {}; setWsTab('setup'); },
+              running() { S.runSet = new Set([fkey(f.path)]); S.runForms = { [fkey(f.path)]: { ...S.form } }; setWsTab('setup');
+                S.job = { state: 'running', mode: 'cog', kind: 'batch', file_name: f.name, stage: 'Clipping to polygons', pct: 37, results: [], file_count: 1, elapsed: 4050 }; },
+              queued() { this.running(); S.files.push({ path: dir + 'SITE-NORTH-A BLOCK 03_DSM.tif', name: 'SITE-NORTH-A BLOCK 03_DSM.tif' }); },
+              results() { S.files.length = 1; const one = (name, status) => ({ name, input: dir + name, output: dir + name, mode: 'cog', status, verified: status === 'OK',
+                  original_bytes: 32305000000, final_bytes: 241690000, reduction_pct: 99.3, elapsed: 1898 });
+                S.job = { ...S.job, state: 'done', file_count: 2, results: [one('SITE-NORTH-A BLOCK 01_DSM.tif', 'OK'), one('SITE-NORTH-A BLOCK 03_DSM.tif', 'ERROR: Not enough free space')] }; } };
+            syncFormToDom(); }""")
+        for state in ("ready", "running", "queued", "results"):
+            self.js("s => { show[s](); renderJob(); renderQueue(); if (s === 'results') setWsTab('results'); }", state)
+            for size in ((1920, 1040), (1400, 950), (1366, 768), (1300, 950), (1100, 950), (1001, 900), (958, 980), (761, 700), (700, 800), (600, 800), (480, 800), (380, 700)):
+                with self.subTest(state=state, size=size):
+                    self.page.set_viewport_size(dict(width=size[0], height=size[1]))
+                    self.page.wait_for_timeout(200)
+                    self.assertEqual(self.js(LAYOUT_FAULTS), [])
 
     def test_the_run_button_works_from_the_keyboard(self):
         self.add("rgb")

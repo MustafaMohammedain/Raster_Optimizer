@@ -40,6 +40,8 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 ### Fixed
 - **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
   restart, whatever was set by then. Each file now has its compression in the table.
+- **Nothing overlaps when the window is small.** The row buttons lay on the status, the progress on the file name, and
+  buttons and numbers were cut off. All views fit now from 380 px wide on; the row buttons move into the "..." menu.
 - **The batch bar, the number of files and the time cover the whole run.** With files of different settings they covered
   only the group at work: 100 % while the last file was at 11 %.
 - **Temporary files are removed after a forced stop, a crash or a power cut too**, at the latest when the next run or the
