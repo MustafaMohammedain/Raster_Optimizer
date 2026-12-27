@@ -33,7 +33,7 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
   the same time from then on. A thread that cannot start any more is done without.
 - **The steps and the time left are shown for large files**: "Step 3 of 5 · Building overviews", "About 12 min left in this
   step". The time comes from the speed of that step on that file, after its first 20 seconds. In tests of 1 to 3 minutes per
-  step it was mostly within 5 %; for dense DSMs it says up to a sixth of the step too much. Smaller files show no time.
+  step it was off by at most an eighth of the step, and for dense DSMs by a sixth, too much. Smaller files show no time.
 - On a 2-core machine, an ortho of 477,328 x 1,566,684 px that is almost all empty took 7 min 55 s with a clip. A
   11.7-gigapixel one with 4.9 % image took 57 s.
 - **A clip layer in another coordinate system follows the curve of its edges.** It was off by up to 0.3 m along a 6 km
