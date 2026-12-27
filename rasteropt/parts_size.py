@@ -9,7 +9,6 @@ Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.work
 import math
 import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 from . import cog_parts, image_clip, pyramid
 
@@ -71,7 +70,7 @@ def measure(cutter, rects, size, step, blocksize, options, as_mask, colors, over
                 _packed(mem, zstd) / px, _packed(small, zstd) / half_px)
 
     try:
-        with ThreadPoolExecutor(max(1, min(8, threads or os.cpu_count() or 1)), initializer=image_clip.own_core) as pool:
+        with image_clip.Pool(max(1, min(8, threads or os.cpu_count() or 1))) as pool:
             got = list(pool.map(sample, _spread(rects, step, SAMPLES))) if image_px else []
     finally:
         encoder.close()

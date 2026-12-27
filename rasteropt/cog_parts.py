@@ -20,10 +20,9 @@ import uuid
 import xml.etree.ElementTree as ET
 from array import array
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 
 from . import pyramid, verify
-from .image_clip import out_of_memory, own_core
+from .image_clip import Pool, out_of_memory
 
 gdal = None             # injected by rasteropt.worker inside the engine subprocess
 
@@ -408,7 +407,7 @@ def write(path, xml, files, bands, dtype_name, as_mask, rects, blocksize, option
             return dict.fromkeys(((0, 0), (0, 1), (1, 0), (1, 1)), (blank, blank_spots))
         return {(i, j): _tiles(encoder.square(None, 0, 0, (blocksize, right)[i], (blocksize, low)[j]))[0] for i in (0, 1) for j in (0, 1)}
 
-    with open(path, 'wb', buffering=8 << 20) as out, ThreadPoolExecutor(threads, initializer=own_core) as pool:
+    with open(path, 'wb', buffering=8 << 20) as out, Pool(threads) as pool:
         out.write(layout.head)
         out.write(bytes(layout.start - len(layout.head)))
         at = layout.start

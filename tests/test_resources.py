@@ -76,6 +76,27 @@ class Order(unittest.TestCase):
             self.assertEqual(got, [(i, i) for i in range(40)])
             self.assertEqual(alone, [0] * 6)
 
+    def test_no_memory_for_another_thread(self):
+        start, begun = threading.Thread.start, []
+
+        def limited(thread):
+            if len(begun) >= most:
+                raise RuntimeError("can't start new thread")
+            begun.append(thread)
+            start(thread)
+        for most in (1, 3):
+            begun.clear()
+            with mock.patch.object(threading.Thread, "start", limited):
+                self.assertEqual(sorted(image_clip.several(lambda i: i, range(40), 8)), list(range(40)))
+                begun.clear()
+                with image_clip.Pool(8) as pool:
+                    got = list(cog_parts._in_order(pool, lambda i: i, range(40), 16, lambda: False))
+            self.assertEqual(got, [(i, i) for i in range(40)])
+        most = 0
+        begun.clear()
+        with mock.patch.object(threading.Thread, "start", limited), self.assertRaisesRegex(RuntimeError, "new thread"):
+            list(image_clip.several(lambda i: i, range(4), 4))
+
     def test_other_errors_and_a_second_failure_are_errors(self):
         def broken(i):
             raise RuntimeError("tile cannot be read" if i == 3 else "x") if i == 3 else None if i < 3 else ValueError(i)

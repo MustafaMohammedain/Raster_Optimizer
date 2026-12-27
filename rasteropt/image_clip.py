@@ -51,12 +51,26 @@ def out_of_memory(exc):
     return short
 
 
+class Pool(ThreadPoolExecutor):
+    """Threads that decode with one core each. They start when they are needed; when the memory for another one is
+    missing by then ("can't start new thread"), those that run do its work."""
+    def __init__(self, threads):
+        super().__init__(threads, initializer=own_core)
+
+    def _adjust_thread_count(self):
+        try:
+            super()._adjust_thread_count()
+        except (RuntimeError, MemoryError):
+            if not self._threads:
+                raise
+
+
 def several(work, items, threads, cancelled=lambda: False):
     """Results of ``work(item)`` as they get ready, ``threads`` at a time. Few are held in memory; after a cancel no
     new ones start. An item that finds no memory is done again on its own when the others are through, and from then on
     half as many run at once: another program may have taken the memory that was free at the start."""
     items, running, again, most = iter(items), {}, [], threads
-    with ThreadPoolExecutor(threads, initializer=own_core) as pool:
+    with Pool(threads) as pool:
         while True:
             while len(running) < (most * 2 if most == threads else most) and not again and not cancelled():
                 item = next(items, None)
