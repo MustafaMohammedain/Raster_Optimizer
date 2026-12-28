@@ -394,7 +394,7 @@ class Job:
         self.lines, self.results = [], []
         self.pct = 0
         self.file_idx = self.file_count = 0
-        self.file_name, self.file_input_index = "", None
+        self.file_name, self.file_input_index, self.file_input = "", None, ""
         self.stage = ""
         self.step = self.steps = 0      # of a large raster, else 0
         self.left = None                # seconds left in that step, when known
@@ -540,10 +540,12 @@ class Job:
                 except (ValueError, IndexError):
                     pass
                 self.file_input_index = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else None
-                self.file_name = parts[3] if len(parts) > 3 else ""
+                self.file_name, self.file_input = parts[3] if len(parts) > 3 else "", ""
                 self.pct = 0
                 self.stage = ""
                 self.step, self.steps, self.left = 0, 0, None
+            elif tag == "I":
+                self.file_input = rest
             elif tag == "S":
                 self.stage = rest
                 self.step, self.steps, self.left = 0, 0, None
@@ -610,7 +612,7 @@ class Job:
             now = time.time()
             return dict(kind=self.kind, mode=self.mode, state=self.state, pct=self.pct,
                         file_idx=self.file_idx, file_count=self.file_count, file_name=self.file_name,
-                        file_input_index=self.file_input_index, stage=self.stage,
+                        file_input_index=self.file_input_index, file_input=self.file_input, stage=self.stage,
                         step=self.step, steps=self.steps, left=self.left,
                         results=list(self.results), summary=self.summary, rc=self.rc,
                         started=self.started, elapsed=(self.ended or now) - self.started,
@@ -1024,12 +1026,12 @@ class AppState:
         self.save_ui({"bench": {k: cfg.get(k) for k in ("bench", "sample", "spread", "rows", "out_dir")}})
         self.bench = Job(self.engine, dict(cfg, path=path, mode="bench"), kind="bench")
 
-    def preview_folder(self, folder, pattern, recursive, suffix=None):
+    def preview_folder(self, folder, pattern, recursive, suffix=None, leave_out=None):
         if not folder or not os.path.isdir(folder):
             return dict(count=0, files=[], exists=False)
         left_out = []
         files = gather_inputs([], [folder], pattern or DEFAULT_FILTER, bool(recursive),
-                              exclude_suffix=suffix, excluded=left_out)
+                              exclude_suffix=suffix, excluded=left_out, leave_out=leave_out)
         return dict(count=len(files), exists=True, left_out=len(left_out),
                     total_bytes=sum(file_size_bytes(f) for f in files),
                     files=[dict(path=f, size_bytes=file_size_bytes(f)) for f in files[:2000]])
@@ -1408,7 +1410,7 @@ class Handler(BaseHTTPRequestHandler):
                 if p and os.path.exists(p):
                     s.pending_paths.append(os.path.normpath(p))
         elif route == "/api/preview":
-            return s.preview_folder(b.get("folder"), b.get("filter"), b.get("recursive"), b.get("suffix"))
+            return s.preview_folder(b.get("folder"), b.get("filter"), b.get("recursive"), b.get("suffix"), b.get("leave_out") or [])
         elif route == "/api/inspect":
             return {"results": s.inspect(b.get("paths") or [])}
         elif route == "/api/thumb":

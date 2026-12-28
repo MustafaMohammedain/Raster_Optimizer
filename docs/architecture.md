@@ -102,6 +102,7 @@ Every GDAL task runs as `python -m rasteropt --<task> <file.json>` in the select
   | `L|text` | a log line |
   | `P|pct` | overall progress, 0–100 |
   | `F|done|total|index|name` | the file being written |
+  | `I|path` | the full path of that file |
   | `S|text` | the current stage (for example "Building overviews") |
   | `T|step|steps|seconds` | the step of a large raster, and the seconds left in it (empty: not known) |
   | `R|{json}` | the result for one file |

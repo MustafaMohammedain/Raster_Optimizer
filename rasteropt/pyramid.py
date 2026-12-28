@@ -10,7 +10,7 @@ Runs inside the GDAL engine subprocess; ``gdal`` is injected by ``rasteropt.work
 import math
 import os
 import threading
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 - parses only VRT text that GDAL or this module wrote
 
 from .image_clip import empty_pixel, several
 
@@ -164,7 +164,7 @@ def build(xml, width, height, bands, dtype, rects, blocksize, resampling, prefix
 def attach(xml, files, sizes, bands, dtype_name, as_mask, folder):
     """The VRT ``xml`` with ``files`` as its levels. ``as_mask``: the last band becomes an internal mask, which is
     how JPEG keeps transparency. Returns the new XML and the small helper files it needs in /vsimem/."""
-    root, helpers = ET.fromstring(xml), []
+    root, helpers = ET.fromstring(xml), []  # nosec B314
     names = list(files)
     if as_mask:
         # GDAL takes the mask of a level from the level itself, so each one gets a view with a mask

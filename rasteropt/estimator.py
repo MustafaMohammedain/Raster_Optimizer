@@ -557,7 +557,7 @@ def estimate_output(cfg):
     own = []
     paths = gather_inputs([p for p in (cfg.get('input_files') or []) if p and os.path.isfile(p)],
                           cfg.get('input_folders') or [], filt, bool(cfg.get('recursive')),
-                          exclude_suffix=sfx, excluded=own)
+                          exclude_suffix=sfx, excluded=own, leave_out=cfg.get('leave_out'))
     if not paths:
         raise EstimateError('Add at least one raster file or folder to estimate the output size.')
     rows, total = [], 0

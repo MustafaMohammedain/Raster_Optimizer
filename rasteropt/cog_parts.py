@@ -17,7 +17,7 @@ import os
 import struct
 import threading
 import uuid
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 - parses only VRT text that GDAL or this module wrote
 from array import array
 from collections import deque
 
@@ -268,7 +268,7 @@ def _in_order(pool, work, items, ahead, cancelled):
 
 def _template(xml, bands, dtype_name, as_mask, blocksize, options, folder):
     """A small COG with the header and tags of the large one."""
-    root, side = ET.fromstring(xml), blocksize * 2
+    root, side = ET.fromstring(xml), blocksize * 2  # nosec B314
     root.set('rasterXSize', str(side))
     root.set('rasterYSize', str(side))
     for band in list(root.iter('VRTRasterBand')):

@@ -35,7 +35,10 @@ function runChecks() {
   } else if (!f.auto_route && !f.type_chosen) {
     blocker = 'Choose Lossless or Lossy under Compression type';
     hints.push({ cls: 'warn', msg: 'Choose Lossless or Lossy under Compression type.' });
-  } else if (!f.auto_route && LERC.has(f.compression) && f.max_z_error !== '' && (!isFinite(Number(f.max_z_error)) || Number(f.max_z_error) < 0)) {
+  } else if (needsMaxError(f) || S.files.some(x => needsMaxError(formFor(x.path)))) {
+    blocker = 'Enter a LERC max error above 0';
+    hints.push({ cls: 'warn', msg: 'Enter a LERC max error above 0, or choose Lossless.' });
+  } else if (!f.auto_route && LERC.has(f.compression) && (!isFinite(Number(f.max_z_error)) || Number(f.max_z_error) < 0)) {
     blocker = 'Enter a non-negative LERC max error';
     hints.push({ cls: 'warn', msg: 'LERC max error must be 0 (lossless) or greater.' });
   }
@@ -114,7 +117,8 @@ function renderRunState() {
   } else { qb.hidden = true; if (active) S.queueNext = false; }   // kept when the batch ends: pollOnce starts the next one
 }
 
-async function startBatch(overrideFiles = null) {
+// ``follows``: started by itself after the batch before it (files added during that one), whose results stay listed.
+async function startBatch(overrideFiles = null, follows = false) {
   if (jobActive()) {
     if (S.job.state === 'running') {
       const ok = await ask('Cancel batch?', '<p>Stop after the current GDAL step finishes?</p>', 'Cancel batch', true, 'Keep running');
@@ -124,6 +128,7 @@ async function startBatch(overrideFiles = null) {
     api('/api/cancel', {}).catch(e => toast(e.message, 'err'));
     return;
   }
+  if (S.starting) return;          // a second click before the engine has started, or between two settings groups
   storeOwn();
   // the queue items to run (all, or the ones asked for: one raster, a retry, the auto-run of new files)
   const want = overrideFiles ? new Set(overrideFiles.map(fkey)) : null;
@@ -145,9 +150,9 @@ async function startBatch(overrideFiles = null) {
   S.runPlan = groups.slice(1);
   for (const r of (S.job?.results || [])) if (r.input && r.status === 'OK') S.written[fkey(r.input)] = r;
   for (const g of groups) for (const p of g.files) delete S.written[fkey(p)];
-  S.chainResults = [];
-  S.chainSecs = 0;
-  S.runEst = {};                 // estimates this run starts with, to compare with the real sizes
+  S.chainResults = follows ? [...(S.job?.results || [])] : [];
+  S.chainSecs = follows ? S.job?.elapsed || 0 : 0;
+  if (!follows) S.runEst = {};   // estimates this run starts with, to compare with the real sizes
   for (const [k, v] of Object.entries(S.dryByFile)) if (!S.dryStale && v.status === 'ok') S.runEst[k] = v.est_bytes;
   // what each raster is run with, frozen for the queue's Output plan until the run ends
   S.runForms = {};
@@ -157,13 +162,14 @@ async function startBatch(overrideFiles = null) {
   // button, also when this run covers only some of them (one raster, retry, auto-run)
   S.runSet = new Set([...items.filter(x => !x.isdir).map(x => x.path),
                       ...S.files.filter(x => !x.isdir).map(x => x.path)].map(fkey));
-  $('#log').textContent = '';
+  if (!follows) $('#log').textContent = '';
   await startGroup(groups[0], groups.length);
 }
 
 // One engine batch: the rasters of one settings group.
 async function startGroup(g, total = 0) {
-  const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders }, g.form);
+  const made = S.chainResults.map(r => r.output).filter(Boolean);      // an output in an input folder is not a new raster
+  const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders, leave_out: [...(g.leave_out || []), ...made], reserved_paths: reservedPaths(g) }, g.form);
   S.lastJobCfg = { ...cfg };
   for (const p of g.files) S.runSet.add(fkey(p));
   S.logSince = 0;
@@ -172,10 +178,13 @@ async function startGroup(g, total = 0) {
     appendLog($('#log'), [`── Settings group: ${n} item${n === 1 ? '' : 's'}, ${g.form.auto_route ? 'Auto-route' : codecLabel(g.form.compression)}`
       + `${S.runPlan.length ? ` (${S.runPlan.length} more group${S.runPlan.length === 1 ? '' : 's'} after this)` : ''} ──`]);
   }
+  S.starting = true;
   try {
     await api('/api/run', { cfg, form: batchForm() });
+    S.starting = false;
     pollOnce();
   } catch (e) { S.runPlan = []; savePlan(); toast(e.message, 'err'); }
+  finally { S.starting = false; }
 }
 
 // What the size estimate said before the batch, next to the real size: "est. 120 MB (+3.1%)".

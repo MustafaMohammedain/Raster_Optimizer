@@ -200,6 +200,14 @@ function showConnLost(expired) {
 // The time a run has taken: the settings groups before this one count too.
 const runTime = job => ({ ...job, elapsed: (job.elapsed || 0) + (S.chainSecs || 0) });
 
+// The job at work with the groups before it: their results, their time, and a state that covers all of them.
+function withEarlierGroups(job) {
+  const results = mergeResults(S.chainResults, job.results);
+  const failed = results.some(r => !['OK', 'SKIPPED', 'SKIPPED_LARGER'].includes(r.status)), ok = results.some(r => ['OK', 'SKIPPED', 'SKIPPED_LARGER'].includes(r.status));
+  const state = ['done', 'failed'].includes(job.state) && failed && ok ? 'partial' : job.state;
+  return { ...runTime(job), results, state };
+}
+
 function mergeResults(a, b) {
   const m = new Map();
   for (const r of [...(a || []), ...(b || [])]) m.set(`${r.mode}|${r.input || r.output}`, r);
@@ -233,7 +241,7 @@ async function pollOnce() {
     if (d.pending_paths?.length) addPaths(d.pending_paths);
 
     // a run of several setting groups: the results of the groups already done stay listed
-    S.job = d.job && S.chainResults.length ? { ...runTime(d.job), results: mergeResults(S.chainResults, d.job.results) } : d.job;
+    S.job = d.job && S.chainResults.length ? withEarlierGroups(d.job) : d.job;
     if (d.job) {
       if (d.job.line_count < S.logSince) {          // a different (reattached) batch: start over
         S.logSince = 0;
@@ -259,14 +267,16 @@ async function pollOnce() {
       // a run of several setting groups counts all of them
       const totN = runTotal(S.job);
       const failN = (S.job.results || []).filter(r => !['OK', 'SKIPPED', 'SKIPPED_LARGER'].includes(r.status)).length;
-      const more = S.runPlan.length && ['done', 'partial'].includes(S.job.state);   // another group follows: no toast yet
+      // a group whose rasters all failed does not end the run; Cancel does (startBatch drops the plan)
+      const ended = ['done', 'partial', 'failed'].includes(S.job.state);
+      const more = S.runPlan.length && ended;                                       // another group follows: no toast yet
       if (!more) {
         if (S.job.state === 'done') toast(`Batch complete: ${okN}/${totN} file${totN === 1 ? '' : 's'}.`, 'ok');
         else if (S.job.state === 'partial') toast(`Batch finished: ${okN} of ${totN} done, ${failN} failed — see Results.`, 'err');
         else if (S.job.state === 'failed') toast('Batch failed — see the Log tab.', 'err');
       }
       let chained = false;
-      if (S.runPlan.length && ['done', 'partial'].includes(S.job.state)) {
+      if (more) {
         // next settings group of this run
         S.chainResults = [...(S.job.results || [])];
         S.chainSecs = S.job.elapsed || 0;
@@ -282,8 +292,8 @@ async function pollOnce() {
       if (!chained && S.queueNext) {
         const extra = S.files.filter(x => !x.isdir && !S.runSet.has(fkey(x.path))).map(x => x.path);
         S.queueNext = false;
-        // only after a batch that ran to its end - not after Cancel or a batch error
-        if (extra.length && ['done', 'partial'].includes(S.job.state)) { startBatch(extra); chained = true; }
+        // only after a batch that ran to its end, not after Cancel
+        if (extra.length && ended) { startBatch(extra, true); chained = true; }
         else renderRunState();
       }
       scheduleClipCheck();          // the rasters of the run count again

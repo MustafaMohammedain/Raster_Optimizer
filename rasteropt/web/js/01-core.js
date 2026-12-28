@@ -332,7 +332,9 @@ const mzeText = f => `${Number(f.max_z_error || 0)}${f.max_z_error_unit === 'cm'
 // Settings saved before 1.3 have no unit: their number was in the raster's own units
 const withMzeUnit = f => (f && Number(f.max_z_error) > 0 && !f.max_z_error_unit ? { ...f, max_z_error_unit: 'file' } : f);
 const codecLabel = c => ({ WEBP: 'WebP', LERC_DEFLATE: 'LERC+DEFLATE', LERC_ZSTD: 'LERC+ZSTD' }[c] || c);
-const isLercLossy = (comp, mze) => LERC.has(comp) && Number(mze || 0) > 0;
+// '' is a max error that is still being typed: the raster stays lossy, and the run waits for the number (needsMaxError)
+const isLercLossy = (comp, mze) => LERC.has(comp) && (mze === '' || Number(mze || 0) > 0);
+const needsMaxError = f => !f.auto_route && LERC.has(f.compression) && f.max_z_error === '';
 const qualityOf = (comp, mze) => (LOSSY.has(comp) || isLercLossy(comp, mze)) ? 'lossy' : 'lossless';
 
 const RAMPS = {

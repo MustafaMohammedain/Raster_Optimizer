@@ -43,6 +43,18 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 ### Fixed
 - **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
   restart, whatever was set by then. Each file now has its compression in the table.
+- **Rasters with settings of their own no longer lose or overwrite files in a batch.** They run as a group of their own, and
+  a group did not know what the others read and write (since 1.1.0). With "Overwrite", two rasters of the same name in
+  different folders ended up in one output, and with an empty suffix an original in the output folder could be replaced; with
+  "Skip" the second one was left out. Now every raster gets an output of its own, and no original in the list is written to.
+- **A group that fails no longer ends the batch.** The groups after it were silently left out.
+- **Settings changed during a run are for the next run.** Groups that had not started yet took them over.
+- **A raster that is in the list itself and in a folder of the list is written once**, with its own settings.
+- **The results of a batch stay listed when files added during it run next**, and a warning no longer hides whether a raster was
+  written. Of several rasters with the same name only the one being written is marked.
+- **Numbers can be typed again.** In the LERC max error, typing "0.5" or clearing the field switched to lossless and hid the
+  field, and "1.05" became 15; in the pixel size, "0.05" became 5. A comma works as the decimal point. With Lossy, the run
+  waits for an error above 0.
 - **Nothing overlaps when the window is small.** The row buttons lay on the status, the progress on the file name, and
   buttons and numbers were cut off. All views fit now from 380 px wide on; the row buttons move into the "..." menu.
 - **The batch bar, the number of files and the time cover the whole run.** With files of different settings they covered

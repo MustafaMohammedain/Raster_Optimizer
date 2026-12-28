@@ -14,6 +14,7 @@ Protocol lines written by a worker on stdout (one per line)::
     P|percent              progress of the current file / step (0-100)
     F|done|count|index|nm  a new file started (index = input index or empty)
     S|stage                stage label of the current file
+    I|path                 the raster being written, in full
     T|step|steps|seconds   step of a large raster and the time left in it (empty: not known)
     R|{json}               one result row (file result or benchmark row)
     D|ok|count|skipped     batch finished
@@ -386,14 +387,26 @@ def own_outputs(paths, suffix):
     return out
 
 
-def gather_inputs(input_files, input_folders, patterns, recursive, exclude_suffix=None, excluded=None):
+def gather_inputs(input_files, input_folders, patterns, recursive, exclude_suffix=None, excluded=None, leave_out=None):
     """De-duplicated ordered list of input paths from files + folders.
 
     Files found by a folder scan whose name is ``<other input stem> +
     exclude_suffix`` (an earlier output of this tool) are left out and
     appended to ``excluded`` (a list) when given.  Files added one by one are
-    always kept."""
+    always kept.  ``leave_out``: files and folders inside the scanned folders that
+    another batch of the same run writes, with settings of their own."""
     out, seen = [], set()
+    others = {os.path.normcase(os.path.normpath(p)) for p in leave_out or [] if p}
+
+    def elsewhere(k):
+        while others:
+            if k in others:
+                return True
+            up = os.path.dirname(k)
+            if up == k:
+                break
+            k = up
+        return False
     for p in input_files or []:
         if not p:
             continue
@@ -408,7 +421,7 @@ def gather_inputs(input_files, input_folders, patterns, recursive, exclude_suffi
             continue
         for fp in collect_files(folder, patterns, recursive):
             k = os.path.normcase(fp)
-            if k not in seen:
+            if k not in seen and not elsewhere(os.path.normcase(os.path.normpath(fp))):
                 seen.add(k)
                 scanned.append(fp)
     drop = own_outputs(out + scanned, exclude_suffix) if exclude_suffix else set()
@@ -636,6 +649,10 @@ class PipeFeedback:
         self._last_pct = -1
         self._stage = None
         self._emit("F|{}|{}|{}|{}".format(done_count, total_count, "" if index is None else index, name))
+
+    def set_input(self, path):
+        """Which file it is: two rasters in different folders can have the same name."""
+        self._emit("I|" + str(path))
 
     def set_stage(self, text):
         if text != self._stage:

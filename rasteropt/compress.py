@@ -245,7 +245,8 @@ def build_creation_options(
     return opts, extra, notes
 
 
-def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="rename", same_folder=False, exists_fn=None, valid_fn=None, protected_paths=None):
+def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="rename", same_folder=False, exists_fn=None, valid_fn=None, protected_paths=None,
+                 reserved_paths=None):
     """Compute non-colliding output paths and skipped indexes.
 
     Returns ``(out_paths, skipped_indexes, same_file_errors)`` where:
@@ -255,7 +256,8 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
 
     An output never lands on ANOTHER input of the batch (it gets ``_2``,
     ``_3`` ... like two inputs with the same name), so no input is
-    overwritten before it is read.
+    overwritten before it is read.  The same goes for ``reserved_paths``: rasters and
+    outputs of the other batches of a run (rasters with other settings).
     """
     use_os_samefile = exists_fn is None or exists_fn is os.path.exists
     exists_fn = exists_fn or os.path.exists
@@ -274,8 +276,8 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
     out_paths = []
     skipped = []
     same_errors = {}
-    taken_keys = set()
-    taken_reals = set()
+    taken_keys = {path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
+    taken_reals = {real_path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
 
     for idx, src_norm in enumerate(src_norms):
         src_key = src_keys[idx]
@@ -422,7 +424,7 @@ class RasterCompressor:
         # Collect input paths (folder scans leave out earlier outputs of this tool)
         own_outputs = []
         input_paths = gather_inputs(input_files, input_folders, folder_filter, recursive,
-                                    exclude_suffix=output_suffix, excluded=own_outputs)
+                                    exclude_suffix=output_suffix, excluded=own_outputs, leave_out=cfg.get("leave_out"))
 
         if not input_paths:
             raise CompressError("No input rasters found. Add files or folders with matching rasters.")
@@ -543,6 +545,7 @@ class RasterCompressor:
             same_folder=same_folder,
             valid_fn=self._output_valid,
             protected_paths=own_outputs,
+            reserved_paths=cfg.get("reserved_paths"),
         )
 
         results = []
@@ -621,6 +624,8 @@ class RasterCompressor:
             stem = os.path.splitext(fname)[0]
             if announce:
                 feedback.set_file(len(results), n_files, fname, idx)
+                if hasattr(feedback, "set_input"):
+                    feedback.set_input(input_paths[idx])
             fb.push_info("-" * w)
             fb.push_info("  [{}/{}]  {}".format(idx + 1, n_files, fname))
             fb.push_info("  In  : {}".format(src_path))

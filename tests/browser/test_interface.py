@@ -430,6 +430,112 @@ class TestInterface(unittest.TestCase):
             with self.subTest(more):
                 self.assertEqual(self.js(look, more), [line, left])
 
+    def test_numbers_typed_key_by_key(self):
+        self.add("dem_m")
+        self.page.click('#segQual button[data-v="lossy"]')
+        self.js("""() => { Object.assign(S.form, { pixel_size_enabled: true, pixel_size: 2 }); syncFormToDom(); }""")
+        show = "id => { $(id).closest('details').open = true; }"                # one section at a time is open
+        for field, key in (("#f_max_z_error", "max_z_error"), ("#f_pixel_size", "pixel_size")):
+            self.js(show, field)
+            for first in (["Control+a"], ["Control+a", "Backspace"], ["End", "Shift+Home"]):
+                for text, number in (("5", 5), ("0.5", .5), ("0.05", .05), ("1.05", 1.05), ("0.10", .1), (".5", .5), ("0,5", .5), ("10", 10)):
+                    with self.subTest(field=field, first=first, text=text):
+                        self.page.click(field)
+                        for name in first:
+                            self.page.keyboard.press(name)
+                        for char in text:
+                            self.page.keyboard.type(char)
+                        self.assertEqual(self.js("([f, k]) => [S.form[k], S.form.quality_mode, S.form.compression, document.activeElement === $(f)]", [field, key]),
+                                         [number, "lossy", "LERC_DEFLATE", True])
+        self.js(show, "#f_max_z_error")
+        # nothing in it, or 0: lossy is not turned into lossless behind the back, the run waits
+        self.js("() => { S.form.output_folder = 'x'; S.form.pixel_size_enabled = false; syncFormToDom(); }")
+        for text in ("", "0"):
+            self.page.fill("#f_max_z_error", text)
+            self.assertEqual(self.js("() => [S.form.quality_mode, runChecks().blocker, $('#f_max_z_error').offsetParent !== null]"),
+                             ["lossy", "Enter a LERC max error above 0", True])
+        self.page.fill("#f_max_z_error", "0.10")
+        self.page.press("#f_max_z_error", "Tab")
+        self.assertEqual(self.js("() => [$('#f_max_z_error').value, runChecks().blocker]"), ["0.1", None])
+
+    def batch(self, files, own=(), during=None, **form):
+        """Run copies of the test rasters: ``files`` {"folder/name": raster}, ``own`` {file: codec} for settings of their own.
+        Returns (folder, {file: (status, output, codec)}); the originals are checked."""
+        base = tempfile.mkdtemp(dir=self.tmp)
+        paths = {}
+        for name, raster in files.items():
+            paths[name] = os.path.join(base, *name.split("/"))
+            os.makedirs(os.path.dirname(paths[name]), exist_ok=True)
+            shutil.copy(os.path.join(self.tmp, raster + ".tif"), paths[name])
+        before = {name: Path(path).read_bytes() for name, path in paths.items()}
+        folders = [os.path.join(base, f) for f in form.pop("folders", ())]
+        out = os.path.join(base, form.pop("out", "out"))
+        os.makedirs(out, exist_ok=True)
+        listed = folders + [paths[n] for n in form.pop("listed", files)]
+        self.js("""([list, own, form]) => { Object.assign(S.form, { type_chosen: true, compression: 'DEFLATE', files_at_once: '1' }, form);
+                S.fileOwn = Object.fromEntries(own.map(([p, c]) => [fkey(p), { compression: c }])); syncFormToDom(); return addPaths(list); }""",
+                [listed, [[paths[n], c] for n, c in dict(own).items()], dict(form, output_folder=out)])
+        self.page.wait_for_function("() => S.files.every(x => x.isdir ? x.count != null && x.list : S.finfo[fkey(x.path)])", timeout=60000)
+        self.js("""() => { window.seen = []; const draw = renderJob;
+                renderJob = () => { draw(); if (jobActive()) seen.push([document.querySelectorAll('#fileList .qrow.active').length, runTotal(S.job)]); }; startBatch(); }""")
+        self.page.wait_for_function("() => jobActive()", timeout=30000)
+        if during:
+            self.js(during, base)
+        self.page.wait_for_function("""() => { const idle = !jobActive() && !S.runPlan.length && !S.starting; window.since = idle ? window.since || Date.now() : 0;
+                                             return window.since && Date.now() - window.since > 1500; }""", timeout=180000)
+        self.assertEqual([n for n, path in paths.items() if Path(path).read_bytes() != before[n]], [], "an original was changed")
+        rows = self.js("() => S.job.results.map(r => [r.input, r.status, r.output, r.compression])")
+        return base, {os.path.relpath(a, base).replace(os.sep, "/"): (st, os.path.relpath(o, base).replace(os.sep, "/"), c) for a, st, o, c in rows}
+
+    def test_same_name_in_groups_with_other_settings(self):
+        for mode in ("overwrite", "skip", "rename"):
+            with self.subTest(mode):
+                self.setUp()
+                _base, rows = self.batch({"A/ortho.tif": "rgb", "B/ortho.tif": "rgba"}, {"B/ortho.tif": "LZW"}, if_exists=mode)
+                self.assertEqual(rows, {"A/ortho.tif": ("OK", "out/ortho_COG.tif", "DEFLATE"), "B/ortho.tif": ("OK", "out/ortho_COG_2.tif", "LZW")})
+
+    def test_an_original_of_another_group_is_never_the_output(self):
+        base, rows = self.batch({"A/x.tif": "rgb", "B/x.tif": "rgba"}, {"B/x.tif": "LZW"}, if_exists="overwrite", output_suffix="", out="B")
+        self.assertEqual(rows["A/x.tif"], ("OK", "B/x_2.tif", "DEFLATE"))
+        self.assertIn("would overwrite the source", rows["B/x.tif"][0])
+
+    def test_groups_keep_their_settings_and_outlive_a_failure(self):
+        _base, rows = self.batch({"A/a.tif": "rgb", "A/b.tif": "rgb", "A/c.tif": "rgb"}, {"A/a.tif": "LZW"},
+                                 "() => { S.form.compression = 'JPEG'; syncFormToDom(); }")
+        self.assertEqual({n: r[2] for n, r in rows.items()}, {"A/a.tif": "LZW", "A/b.tif": "DEFLATE", "A/c.tif": "DEFLATE"})
+        self.setUp()
+        self.js("""() => { const api0 = api; window.broken = false;
+                api = async (url, body) => { if (url === '/api/run' && !broken) { broken = true; body.cfg.input_files = body.cfg.input_files.map(p => p + 'x'); } return api0(url, body); }; }""")
+        _base, rows = self.batch({"A/a.tif": "rgb", "A/b.tif": "rgb"}, {"A/a.tif": "LZW"})
+        self.assertEqual(rows["A/b.tif"][0], "OK")                              # its group ran though the first one failed
+        self.assertEqual(self.js("() => S.job.state"), "partial")
+
+    def test_a_folder_and_its_raster_with_own_settings(self):
+        files = {"A/a.tif": "rgb", "A/b.tif": "rgb", "A/sub/a.tif": "rgb"}
+        for out, suffix in (("out", "_COG"), ("A", "")):                        # also with the outputs in the folder that is read
+            with self.subTest(out=out):
+                self.setUp()
+                _base, rows = self.batch(files, {"A/a.tif": "LZW"}, folders=["A"], listed=["A/a.tif"], recursive=True, out=out, output_suffix=suffix)
+                self.assertEqual(set(rows), set(files))
+                self.assertEqual(max(total for _rows, total in self.js("() => seen")), 3)
+                if out == "out":
+                    self.assertEqual(rows["A/a.tif"][2], "LZW")
+                    self.assertEqual(sorted(r[1] for r in rows.values()), ["out/a_COG.tif", "out/a_COG_2.tif", "out/b_COG.tif"])
+
+    def test_same_names_and_files_added_during_the_run(self):
+        base, rows = self.batch({"A/x.tif": "rgb", "B/x.tif": "rgb", "C/x.tif": "rgb"}, listed=["A/x.tif", "B/x.tif"], if_exists="overwrite",
+                                during="async base => { await addPaths([base + '/C/x.tif']); S.queueNext = true; }")
+        self.assertEqual({n: r[:2] for n, r in rows.items()},                   # the results of the first batch stay listed
+                         {"A/x.tif": ("OK", "out/x_COG.tif"), "B/x.tif": ("OK", "out/x_COG_2.tif"), "C/x.tif": ("OK", "out/x_COG_3.tif")})
+        self.assertLessEqual(max(active for active, _total in self.js("() => seen")), 1)
+
+    def test_a_warning_gives_way_to_the_result(self):
+        self.add("rgb_nodata")
+        self.page.click('#segQual button[data-v="lossy"]')
+        self.assertIn("NoData edges", self.page.text_content("#fileList .fc-st"))
+        self.run_batch()
+        self.assertRegex(self.page.text_content("#fileList .fc-st"), r"Checked, \d+% (smaller|larger)")
+
     def test_the_run_button_works_from_the_keyboard(self):
         self.add("rgb")
         self.js("() => { applyPreset('ortho'); syncFormToDom(); renderQueue(); }")

@@ -244,8 +244,10 @@ async function refreshFolders() {
   $('#scanOpts').style.display = dirs.length ? '' : 'none';
   for (const d of dirs) {
     try {
-      const r = await api('/api/preview', { folder: d.path, filter: S.form.folder_filter, recursive: !!S.form.recursive, suffix: S.form.output_suffix });
-      d.exists = r.exists; d.count = r.count; d.size_bytes = r.total_bytes || 0;
+      // a raster or folder that is in the list itself counts there
+      const r = await api('/api/preview', { folder: d.path, filter: S.form.folder_filter, recursive: !!S.form.recursive, suffix: S.form.output_suffix,
+        leave_out: insideFolder(d.path) });
+      d.exists = r.exists; d.count = r.count; d.size_bytes = r.total_bytes || 0; d.list = (r.files || []).map(x => x.path);
     } catch {}
   }
   renderQueue();
@@ -329,12 +331,15 @@ function renderQueue() {
   // its index counts the expanded folder list, so it cannot address a row here
   const running = jobActive();
   const curName = running ? String(S.job?.file_name || '').toLowerCase() : '';
+  const curPath = running && S.job?.file_input ? fkey(S.job.file_input) : '';        // the name alone can stand for several
+  const nested = dirs.map(d => d.path + '>' + insideFolder(d.path).join('|')).join('\n');
+  if (nested !== (S.nested || '')) { S.nested = nested; setTimeout(refreshFolders, 0); }
 
   S.files.forEach((f, idx) => {
     const k = fkey(f.path);
     const nmL = baseName(f.path).toLowerCase();
     const active = !f.isdir && !!curName && S.runSet.has(k) && !done[k]
-      && (curName === nmL || curName === nmL.replace(/\.[^.]+$/, ''));
+      && (curPath ? curPath === k : curName === nmL || curName === nmL.replace(/\.[^.]+$/, ''));
     if (f.isdir) {
       rows.push(`<div class="fcard qrow dir${f.exists ? '' : ' missing'}${S.edit === k ? ' editing' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" title="Click to give this folder its own settings">
         <span class="q-ic">${ICON.folder}</span>
@@ -382,7 +387,7 @@ function renderQueue() {
       if (active) {
         const sp = Math.max(0, Math.min(100, S.job?.pct || 0));
         stHtml = `<div class="rowprog"><b class="rp-stage">${esc(S.job?.stage || 'Working')}</b><div class="bar rp-bar" role="progressbar" aria-label="${esc(baseName(f.path))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(sp)}"><i style="width:${sp}%"></i></div></div>`;
-      } else if (blocking.length) {
+      } else if (blocking.length && !(res && blocking[0].lvl === 'warn')) {       // a warning gives way to what happened
         stHtml = issueBadge(blocking[0]);
       } else if (running && !S.runSet.has(k)) {
         stHtml = '<span class="badge acc">Next batch</span>';

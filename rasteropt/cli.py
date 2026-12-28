@@ -205,7 +205,7 @@ def _run_worker(eng, cfg, rows=None, log=None):
                 print(rest, flush=True, file=log)
             elif tag == "R" and rows is not None:
                 rows.append(json.loads(rest))
-            elif tag not in ("P", "F", "S", "T", "R", "D"):
+            elif tag not in ("P", "F", "I", "S", "T", "R", "D"):
                 print(line, flush=True, file=log)
         return proc.wait()
     finally:

@@ -23,7 +23,7 @@ import struct
 import threading
 import time
 import uuid
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosec B405 - parses only VRT text that GDAL or this module wrote
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from . import jpeg_blank, verify
@@ -595,7 +595,7 @@ def clip(src, path, layer, where, window, tmp_path, zstd=True, free_mb=None, can
     verify.keep_units(src, base)
     if nodata is not None and b1.GetNoDataValue() is None:
         base.GetRasterBand(1).SetNoDataValue(nodata)
-    root = ET.fromstring(base.GetMetadata('xml:VRT')[0])
+    root = ET.fromstring(base.GetMetadata('xml:VRT')[0])  # nosec B314
     base = None
     for tag in ('MaskBand', 'OverviewList'):
         for el in root.findall(tag):

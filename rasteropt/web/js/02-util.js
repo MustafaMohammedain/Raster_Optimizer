@@ -27,7 +27,10 @@ const OWN_KEY = 'ro_own_v1';
 function saveOwn() { try { localStorage.setItem(OWN_KEY, JSON.stringify(S.fileOwn)); } catch {} }
 function loadOwn() {
   try { const v = JSON.parse(localStorage.getItem(OWN_KEY) || '{}'); S.fileOwn = {};
-    for (const [k, own] of Object.entries(v && typeof v === 'object' ? v : {})) S.fileOwn[k] = withMzeUnit(own); }
+    for (const [k, own] of Object.entries(v && typeof v === 'object' ? v : {})) {
+      S.fileOwn[k] = withMzeUnit(own);
+      if (own.max_z_error === '') Object.assign(S.fileOwn[k], { max_z_error: 1, max_z_error_unit: 'cm' });     // closed while it was typed
+    } }
   catch { S.fileOwn = {}; }
 }
 // The batch settings, also while the panel shows one raster's settings.
@@ -119,20 +122,47 @@ function planFormFor(path) { return runFormFor(path) || formFor(path); }
 
 // How many rasters the whole run has: the settings groups done before, the one at work and those still to come.
 function runTotal(j) {
-  const later = S.runPlan.reduce((n, g) => n + g.files.length, 0);
+  const later = S.runPlan.reduce((n, g) => n + (g.count ?? g.files.length), 0);
   return Math.max((j?.results || []).length, S.chainResults.length + (j?.file_count || 0) + later);
 }
 
-// Queue items grouped by the settings they are written with: one engine batch per group.
+// The rasters and folders of the list that lie inside a folder of the list.
+function insideFolder(dir, items = S.files) {
+  const pre = fkey(dir).replace(/\\+$/, '') + '\\';
+  return items.filter(x => fkey(x.path).startsWith(pre)).map(x => x.path);
+}
+
+// Queue items grouped by the settings they are written with: one engine batch per group. The settings are copies: a change
+// in the panel during the run is for the next run, also for the groups that have not started yet. ``leave_out``: what a
+// folder of the group must not write, because it is in the list itself and belongs to another group.
 function runGroups(items) {
   const groups = new Map();
   for (const x of items) {
     const fm = formFor(x.path);
     const key = JSON.stringify(PER_FILE_KEYS.map(k => fm[k]));
-    if (!groups.has(key)) groups.set(key, { form: fm, files: [], folders: [] });
+    if (!groups.has(key)) groups.set(key, { form: { ...fm }, files: [], folders: [] });
     (x.isdir ? groups.get(key).folders : groups.get(key).files).push(x.path);
   }
-  return [...groups.values()];
+  const all = [...groups.values()];
+  for (const g of all) {
+    const own = new Set([...g.files, ...g.folders]);
+    g.count = g.files.length + items.filter(x => x.isdir && g.folders.includes(x.path)).reduce((n, d) => n + (d.count || 0), 0);
+    g.leave_out = [...new Set(g.folders.flatMap(d => insideFolder(d, items)))].filter(p => !own.has(p));
+  }
+  return all;
+}
+
+// What a group must never write to: the other rasters of the list, and what this and earlier runs wrote from them.
+function reservedPaths(g) {
+  const mine = new Set(g.files.map(fkey));
+  for (const d of g.folders) for (const p of S.files.find(x => x.path === d)?.list || []) mine.add(fkey(p));
+  for (const p of g.leave_out || []) mine.delete(fkey(p));
+  const listed = S.files.flatMap(x => (x.isdir ? x.list || [] : [x.path]));
+  const known = new Set(listed.map(fkey));
+  const written = [...Object.values(S.written), ...(S.job?.results || []), ...S.chainResults]
+    .filter(r => r.output && r.input && (known.has(fkey(r.input)) || S.chainResults.includes(r)) && !mine.has(fkey(r.input)) && ['OK', 'SKIPPED'].includes(r.status))
+    .map(r => r.output);
+  return [...new Set([...listed.filter(p => !mine.has(fkey(p))), ...written])];
 }
 
 // ── API & Formatting ─────────────────────────────────────────────────────────

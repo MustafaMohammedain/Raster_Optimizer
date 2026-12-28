@@ -128,7 +128,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # ── collect input paths (folder scans leave out earlier outputs) ──────
         own_outputs = []
         input_paths = gather_inputs(input_files, input_folders, folder_filter, recursive,
-                                    exclude_suffix=output_suffix, excluded=own_outputs)
+                                    exclude_suffix=output_suffix, excluded=own_outputs, leave_out=cfg.get('leave_out'))
         if not input_paths:
             raise COGError(
                 'No input rasters found. Add files or folders with matching rasters.')
@@ -283,7 +283,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # ── output names / existing outputs ───────────────────────────────────
         out_paths, skipped = self._plan_outputs(
             input_paths, output_folder, output_suffix, if_exists, blocksize, feedback,
-            protected_paths=own_outputs)
+            protected_paths=own_outputs, reserved_paths=cfg.get('reserved_paths'))
         for idx in skipped:
             stem = os.path.splitext(os.path.basename(input_paths[idx]))[0]
             out_mb = self._file_mb(out_paths[idx])
@@ -304,6 +304,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             stem     = os.path.splitext(os.path.basename(input_path))[0]
             if announce:
                 feedback.setFile(len(results), n_files, stem, idx)
+                if hasattr(feedback, 'set_input'):
+                    feedback.set_input(input_path)
             out_path = out_paths[idx]
             fb.pushInfo('-' * w)
             fb.pushInfo('  [{}/{}]  {}'.format(idx + 1, n_files, stem))
