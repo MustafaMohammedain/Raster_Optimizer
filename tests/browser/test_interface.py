@@ -529,6 +529,14 @@ class TestInterface(unittest.TestCase):
                          {"A/x.tif": ("OK", "out/x_COG.tif"), "B/x.tif": ("OK", "out/x_COG_2.tif"), "C/x.tif": ("OK", "out/x_COG_3.tif")})
         self.assertLessEqual(max(active for active, _total in self.js("() => seen")), 1)
 
+    def test_cancel_ends_every_group_and_what_was_added(self):
+        base, rows = self.batch({"A/a.tif": "rgb", "A/b.tif": "rgb", "A/c.tif": "rgb"}, {"A/a.tif": "LZW"}, listed=["A/a.tif", "A/b.tif"],
+                                during="""async base => { await addPaths([base + '/A/c.tif']); S.queueNext = true; startBatch();
+                                    (await (async () => { for (;;) { const b = [...document.querySelectorAll('dialog[open] button')].find(x => x.textContent.trim() === 'Cancel batch');
+                                        if (b || !jobActive()) return b; await new Promise(r => setTimeout(r, 20)); } })())?.click(); }""")
+        self.assertFalse({"A/b.tif", "A/c.tif"} & set(rows))
+        self.assertFalse({"b_COG.tif", "c_COG.tif"} & set(os.listdir(os.path.join(base, "out"))))
+
     def test_a_warning_gives_way_to_the_result(self):
         self.add("rgb_nodata")
         self.page.click('#segQual button[data-v="lossy"]')

@@ -171,6 +171,7 @@ async function startGroup(g, total = 0) {
   const made = S.chainResults.map(r => r.output).filter(Boolean);      // an output in an input folder is not a new raster
   const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders, leave_out: [...(g.leave_out || []), ...made], reserved_paths: reservedPaths(g) }, g.form);
   S.lastJobCfg = { ...cfg };
+  S.groupCount = g.count || g.files.length;
   for (const p of g.files) S.runSet.add(fkey(p));
   S.logSince = 0;
   if (total > 1 || S.chainResults.length) {

@@ -123,7 +123,8 @@ function planFormFor(path) { return runFormFor(path) || formFor(path); }
 // How many rasters the whole run has: the settings groups done before, the one at work and those still to come.
 function runTotal(j) {
   const later = S.runPlan.reduce((n, g) => n + (g.count ?? g.files.length), 0);
-  return Math.max((j?.results || []).length, S.chainResults.length + (j?.file_count || 0) + later);
+  const now = Math.max(j?.file_count || 0, jobActive() ? S.groupCount || 0 : 0);           // the engine counts them a moment later
+  return Math.max((j?.results || []).length, S.chainResults.length + now + later);
 }
 
 // The rasters and folders of the list that lie inside a folder of the list.
