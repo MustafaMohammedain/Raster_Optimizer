@@ -17,7 +17,7 @@ at all.
                                           │ GDAL Python (OSGeo4W, QGIS, Conda, wheel)    │
                                           │ python -m rasteropt --worker cfg.json        │
                                           │ cog*.py · compress.py · bench.py · verify.py │
-                                          │ tagged lines on stdout: L| P| F| S| R| D|    │
+                                          │ tagged lines on stdout: L| P| F| S| T| R| D| │
                                           └─────────────────────────────────────────────┘
 ```
 
@@ -103,6 +103,7 @@ Every GDAL task runs as `python -m rasteropt --<task> <file.json>` in the select
   | `P|pct` | overall progress, 0–100 |
   | `F|done|total|index|name` | the file being written |
   | `S|text` | the current stage (for example "Building overviews") |
+  | `T|step|steps|seconds` | the step of a large raster, and the seconds left in it (empty: not known) |
   | `R|{json}` | the result for one file |
   | `D|ok|count|skipped|failed` | the batch is done |
 
@@ -141,12 +142,32 @@ For every file:
    `.aux.xml`, `.ovr` and `.msk` side files of the old output are removed.
 
 A cancel, a crash or a failed check leaves the old output untouched. No half-written file sits under
-the output name. If the engine process is killed outright, a temporary file can remain; folder scans
-ignore those names.
+the output name. Every engine process keeps a list of its temporary files (`leftovers.py`). If it is killed outright, the
+app removes what is left after the forced stop or at its next start, and the engine does so before its next run. Folder
+scans ignore those names.
 
 Georeferencing or NoData that lives only in a `.aux.xml` side file (GDAL's PAM) is read and carried
 into the output. Inspect, statistics and previews never write a `.aux.xml`; see
 `inspector._KeepAuxXml`.
+
+## Very large rasters
+
+A drone ortho of a corridor can have hundreds of gigapixels, most of them empty. From 500 megapixels on
+(`RASTEROPT_PARTS_MIN_MP`), images with an alpha band and one-band DEMs with NoData, stored in tiles, are read in parts:
+
+1. **Empty tiles** (`image_clip.py`, `jpeg_blank.py`): found from the bytes in the file, without decoding the rest.
+2. **Clip** (`image_clip.py`): a quadtree sorts the raster into inside, outside and on the clip line. Only windows on the line
+   are rewritten; the inside is read from the source through a VRT. For images this is used at any size.
+3. **Overviews** (`pyramid.py`): only where there is data, on all cores. Each window is read at full resolution and shrunk
+   in one piece. While the first level is made, the full-size tiles are encoded and kept, so the source is read once.
+4. **Writing** (`cog_parts.py`): GDAL encodes the tiles, several at a time, and this module puts them in COG order. The
+   file is the one of GDAL's COG driver, byte for byte. Anything unusual goes to the driver itself, and
+   `RASTEROPT_COG_PARTS=0` always does.
+5. **Check**, as for every file.
+
+`parts_size.py` works out the output size and the temporary space before step 3. The time left (`common.TimeLeft`) comes from
+the speed of the step at work; speeds of earlier runs are not used, because they differ too much between rasters. A part
+that finds no memory is done again on its own, and fewer run at the same time from then on.
 
 ## Auto-route
 

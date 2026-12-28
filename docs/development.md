@@ -26,6 +26,9 @@ python -m unittest discover -s tests -v
 |---|---|
 | `tests/test_rasteropt.py` (24 tests) | Pure logic: predictors, creation options, output planning, savings, file collection, codec candidates, the icon, the web assets, `--help`. The server staying up after a pause (as when the PC sleeps), then stopping when idle. Plus GDAL integration on generated rasters: Optimize and Compress batches (JPEG with alpha, DEMs, WebP, size guard), resample and clip, Auto-route on a mixed batch, the sample measurement and clip check, previews and vector reading, both Advisor tests, the HTTP API end to end, and the command line |
 | `tests/test_regressions.py` (26 tests) | Regression tests: one test for each bug found in the review before release |
+| `tests/test_image_parts.py`, `test_large_dem.py`, `test_jpeg_blank.py` | Very large rasters, on small ones with a lower limit: same pixels as the plain route, same bytes as GDAL's COG driver, empty tiles, space check |
+| `tests/test_leftovers.py`, `test_resources.py`, `test_work_folder.py` | Temporary files after a killed run, too little memory, full drives, network drives |
+| `tests/test_time_left.py` | The steps and the time left of large files |
 
 The GDAL tests use the same engine discovery as the app. Without a usable GDAL environment they are
 skipped, not failed. On a PC with OSGeo4W or QGIS, they run against that GDAL. The server-pause test

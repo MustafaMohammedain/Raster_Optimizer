@@ -255,14 +255,16 @@ The **batch bar** shows:
 - how the outputs are named (the first one, "and so on") and what happens when a file exists;
 - any problems that would stop the batch, such as files a codec cannot take.
 
-The sizes, the saving and the free space are in the summary tiles. In a small window the tiles are
+The sizes, the saving and the free space are in the summary tiles. In a very low window the tiles are
 hidden; the batch bar then starts with the input size and the estimated output.
 
 The Run button says **Optimize to COG** or **Compress GeoTIFFs**. Ctrl+Enter does the same.
 
 During the batch, the **Rasters** tab stays open, and the bar shows:
 - **This file** and **Batch**: two progress bars, each with its percentage;
-- the file being written, its number, and its stage, for example "Building overviews".
+- the file being written, its number, and its stage, for example "Building overviews";
+- for large files, the step ("Step 3 of 5") and about how long that step still takes. The time is for that step only,
+  not for the whole file, and appears after the step's first 20 seconds.
 
 The row being written shows the same stage and progress. When the batch ends, the **Results** tab
 opens. **Cancel batch** (Esc) asks first (**Keep running** or **Cancel batch**), then stops after
@@ -277,6 +279,17 @@ its name. The check covers size, bands, data type, coordinate system, geotransfo
 up to 25 windows of pixels with the source. With lossy
 LERC it also compares which pixels are NoData; if the max error moved any, the raster is written lossless
 instead.
+
+### Very large rasters
+
+Rasters from 500 megapixels on are read in parts: empty areas are skipped, a clip rewrites only the parts on the clip
+line, and all processor cores work on the overviews and the output. This needs no setting. Good to know:
+- **It applies to** 8-bit images with transparency, and to DEMs and DSMs with one band and a NoData value, stored in tiles.
+- **It does not apply** with a new pixel size, the black-border mask, **All touched pixels** or a rotated raster. The whole
+  raster is then processed, which can take many hours for a very large one. The log says which way was taken.
+- **Space.** The run needs room for temporary files. It is checked before the long steps, and a run that cannot fit
+  stops with the numbers.
+- **Network drives.** Reading is as fast as the network. The temporary files go to a local drive when it has room.
 
 ### Results and log
 
