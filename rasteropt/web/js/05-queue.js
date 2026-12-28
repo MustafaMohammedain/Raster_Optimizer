@@ -332,14 +332,15 @@ function renderQueue() {
   const running = jobActive();
   const curName = running ? String(S.job?.file_name || '').toLowerCase() : '';
   const curPath = running && S.job?.file_input ? fkey(S.job.file_input) : '';        // the name alone can stand for several
+  const named = p => [baseName(p).toLowerCase(), baseName(p).toLowerCase().replace(/\.[^.]+$/, '')].includes(curName);
+  const oneOfThatName = files.filter(x => S.runSet.has(fkey(x.path)) && named(x.path)).length === 1;                  // the path comes a moment later
   const nested = dirs.map(d => d.path + '>' + insideFolder(d.path).join('|')).join('\n');
   if (nested !== (S.nested || '')) { S.nested = nested; setTimeout(refreshFolders, 0); }
 
   S.files.forEach((f, idx) => {
     const k = fkey(f.path);
-    const nmL = baseName(f.path).toLowerCase();
     const active = !f.isdir && !!curName && S.runSet.has(k) && !done[k]
-      && (curPath ? curPath === k : curName === nmL || curName === nmL.replace(/\.[^.]+$/, ''));
+      && (curPath ? curPath === k : oneOfThatName && named(f.path));
     if (f.isdir) {
       rows.push(`<div class="fcard qrow dir${f.exists ? '' : ' missing'}${S.edit === k ? ' editing' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" title="Click to give this folder its own settings">
         <span class="q-ic">${ICON.folder}</span>
