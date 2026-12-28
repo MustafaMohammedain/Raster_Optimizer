@@ -131,6 +131,8 @@ class TestInterface(unittest.TestCase):
         self.page.on("pageerror", lambda e: self.errors.append(str(e)))
         self.page.goto(self.url)
         self.page.wait_for_function("S.engine && S.queueRestored", timeout=120000)
+        # a new page brings back the rasters of the last run: let that happen before the list is cleared
+        self.js("""async () => { await pollOnce(); for (let i = 0; i < 40 && S.job && !S.files.length; i++) await new Promise(r => setTimeout(r, 50)); }""")
         self.js("""() => { S.files = []; S.fileOwn = {}; S.form = { ...DEFAULT_FORM }; switchMode('cog');
                            syncFormToDom(); renderQueue(); }""")
 
