@@ -3,7 +3,10 @@
 All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 1.4.0 — 2026-12-28
+
+**Please update if you run batches in which some rasters have settings of their own.** Versions 1.1.0 to 1.3.0 of the
+app could overwrite or leave out a file there; see the first point under "Fixed".
 
 ### Very large images
 - **Clipping an image with transparency no longer copies it.** Only the windows on the clip line are rewritten, the
@@ -41,12 +44,12 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 - **A clip keeps the holes of an internal mask.** They came out opaque.
 
 ### Fixed
-- **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
-  restart, whatever was set by then. Each file now has its compression in the table.
 - **Rasters with settings of their own no longer lose or overwrite files in a batch.** They run as a group of their own, and
   a group did not know what the others read and write (since 1.1.0). With "Overwrite", two rasters of the same name in
   different folders ended up in one output, and with an empty suffix an original in the output folder could be replaced; with
   "Skip" the second one was left out. Now every raster gets an output of its own, and no original in the list is written to.
+- **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
+  restart, whatever was set by then. Each file now has its compression in the table.
 - **A group that fails no longer ends the batch.** The groups after it were silently left out.
 - **Settings changed during a run are for the next run.** Groups that had not started yet took them over.
 - **A raster that is in the list itself and in a folder of the list is written once**, with its own settings.

@@ -1,7 +1,7 @@
 """Smoke test for the Windows bundle. Run it with the bundled python\\python.exe and a clean
 environment (tools/build_windows.ps1 -Test does this):
 
-    "Raster Optimizer 1.3.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
+    "Raster Optimizer 1.4.0\\python\\python.exe" tools\\windows_bundle\\smoke_test.py <expected version>
 
 Checks that everything the app needs comes from the bundle: GDAL (with the COG driver), Tk for the
 file dialogs, numpy, the app itself, a real conversion through the command line, and that the app
@@ -78,6 +78,38 @@ eng = engine.find_best_engine()
 picked = (eng or {}).get("python", "")
 check("app picks the bundled GDAL engine", bool(picked) and inside(picked),
       picked or engine.probe_candidate(dict(python=sys.executable, kind="python"))["info"])
+
+# The way for very large rasters, on a small one with a lower limit: clip, overviews and COG in parts, on all cores
+from osgeo import ogr  # noqa: E402
+big = os.path.join(tmp, "ortho.tif")
+ds = gdal.GetDriverByName("GTiff").Create(big, 3000, 2600, 4, gdal.GDT_Byte, ["TILED=YES", "COMPRESS=DEFLATE", "ALPHA=YES", "PHOTOMETRIC=RGB"])
+ds.SetGeoTransform((500000, 1, 0, 4000000, 0, -1))
+pixels = numpy.random.default_rng(2).integers(1, 255, (2600, 3000), dtype="uint8")
+alpha = numpy.zeros((2600, 3000), "uint8")
+alpha[300:2300, 700:2500] = 255
+for i in range(1, 5):
+    ds.GetRasterBand(i).WriteArray(alpha if i == 4 else pixels * (alpha > 0))
+ds = None
+area = os.path.join(tmp, "area.gpkg")
+v = ogr.GetDriverByName("GPKG").CreateDataSource(area)
+layer = v.CreateLayer("area", None, ogr.wkbPolygon)
+f = ogr.Feature(layer.GetLayerDefn())
+f.SetGeometry(ogr.CreateGeometryFromWkt("POLYGON((500900 3999600,502300 3999500,502200 3997900,501000 3998000,500900 3999600))"))
+layer.CreateFeature(f)
+f = layer = v = None
+sizes = []
+for limit in ("0.5", "1000000"):
+    out = os.path.join(tmp, "large" + limit)
+    r = subprocess.run([sys.executable, "-m", "rasteropt", "--cli", "cog", big, "-o", out, "-c", "ZSTD", "--clip", area], capture_output=True, text=True,
+                       timeout=600, cwd=tmp, env=dict(os.environ, RASTEROPT_PARTS_MIN_MP=limit))
+    made = [f for f in os.listdir(out)] if os.path.isdir(out) else []
+    if limit == "0.5":
+        check("very large rasters: converted in parts", r.returncode == 0 and len(made) == 1 and "Pyramid   : " in r.stdout, (r.stdout + r.stderr)[-600:]
+              if r.returncode or "Pyramid   : " not in r.stdout else ", ".join(made))
+    o = gdal.Open(os.path.join(out, made[0])) if len(made) == 1 else None
+    sizes.append(o and [(o.GetRasterBand(b).Checksum(), o.GetRasterBand(b).GetOverviewCount()) for b in range(1, 5)])
+    o = None
+check("very large rasters: same pixels as the plain way", bool(sizes[0]) and sizes[0] == sizes[1], sizes)
 
 # A PC where another program has set PROJ_LIB: the bundled GDAL still works, on a raster with a coordinate system
 from osgeo import osr  # noqa: E402
