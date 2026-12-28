@@ -2,7 +2,7 @@
 """Write the text of a GitHub release page: which download is for whom, the notes written by hand in
 .github/release-notes/v<version>.md, and the details of the RustGIS package.
 
-    python tools/release_page.py 1.3.0 --package dist/raster-optimizer-1.3.0.rgplugin --entry dist/raster-optimizer.json
+    python tools/release_page.py 1.4.0 --package dist/raster-optimizer-1.4.0.rgplugin --entry dist/raster-optimizer.json
 
 The release workflow (.github/workflows/rustgis-release.yml) runs it for every version tag.
 """
@@ -65,7 +65,7 @@ def page(version, package, sha256, entry, notes=""):
 
 def main():
     ap = argparse.ArgumentParser(description="Write the text of a GitHub release page.")
-    ap.add_argument("version", help="for example 1.3.0")
+    ap.add_argument("version", help="for example 1.4.0")
     ap.add_argument("--package", required=True, type=Path, help="the built .rgplugin file")
     ap.add_argument("--entry", required=True, type=Path, help="the RustGIS registry entry (JSON)")
     ap.add_argument("-o", "--out", type=Path, help="write to this file instead of the screen")

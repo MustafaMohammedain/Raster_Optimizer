@@ -1,6 +1,6 @@
 # Raster Optimizer for QGIS
 
-**Version 1.3.0.** The plugin brings the two batch tools of the Raster Optimizer desktop app into
+**Version 1.4.0.** The plugin brings the two batch tools of the Raster Optimizer desktop app into
 QGIS, running the same engine:
 
 | Tool | What it writes |
