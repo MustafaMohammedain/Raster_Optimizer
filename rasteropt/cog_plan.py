@@ -20,7 +20,7 @@ class PlanMixin:
     # ══════════════════════════════════════════════════════════════════════════
     # Output names
     # ══════════════════════════════════════════════════════════════════════════
-    def _plan_outputs(self, paths, output_folder, suffix, if_exists, blocksize, feedback, protected_paths=None):
+    def _plan_outputs(self, paths, output_folder, suffix, if_exists, blocksize, feedback, protected_paths=None, reserved_paths=None):
         """
         Returns (out_paths, skipped_indexes).
         if_exists: 'overwrite' | 'skip' | 'rename' (name_2.tif, name_3.tif, ...).
@@ -28,7 +28,8 @@ class PlanMixin:
         never lands on ANOTHER input of the batch: the later one gets _2,
         _3, ... in every mode.  'skip' only keeps an output that opens and
         has its overviews - an unfinished file from a force-stop is
-        converted again.
+        converted again.  ``reserved_paths``: rasters and outputs of the other
+        batches of a run (rasters with other settings); never written to either.
         """
         src_norms = [os.path.normpath(p) for p in paths]
         src_keys = [path_key(p) for p in src_norms]
@@ -38,7 +39,9 @@ class PlanMixin:
         prot_keys = {path_key(p) for p in prot_norms}
         prot_reals = {real_path_key(p) for p in prot_norms}
 
-        out_paths, skipped, taken_keys, taken_reals = [], [], set(), set()
+        out_paths, skipped = [], []
+        taken_keys = {path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
+        taken_reals = {real_path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
         for idx, src_norm in enumerate(src_norms):
             src_key = src_keys[idx]
             src_real = src_reals[idx]

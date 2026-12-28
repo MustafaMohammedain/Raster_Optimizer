@@ -17,7 +17,7 @@ function renderTelemetry() {
   };
 
   if (jobActive()) {
-    title.textContent = `${results.length} of ${j.file_count || '…'} raster${j.file_count === 1 ? '' : 's'} done`;
+    title.textContent = `${results.length} of ${runTotal(j) || '…'} raster${runTotal(j) === 1 ? '' : 's'} done`;
     const z = sizes(okRows);
     detail.textContent = okRows.length
       ? `${fmtBytes(z.o)} became ${fmtBytes(z.n)} so far (${z.pct}% smaller)${failRows.length ? `, ${failRows.length} failed` : ''}. Elapsed ${fmtTime(j.elapsed)}.`
@@ -33,7 +33,7 @@ function renderTelemetry() {
     && files.every(x => S.runSet.has(fkey(x.path)));
   if (j && sameList) {
     const z = sizes(okRows);
-    title.textContent = `Last batch: ${okRows.length} of ${j.file_count || results.length} done in ${fmtTime(j.elapsed)}`;
+    title.textContent = `Last batch: ${okRows.length} of ${runTotal(j)} done in ${fmtTime(j.elapsed)}`;
     detail.textContent = (okRows.length ? `${fmtBytes(z.o)} became ${fmtBytes(z.n)} (${z.pct}% smaller)` : 'No file was written')
       + (failRows.length ? `, ${failRows.length} failed. See Results.` : '.');
     return;
@@ -95,7 +95,8 @@ function sourceLossyName(inf) {
 }
 
 function fileIssues(inf, path, form = null) {
-  const f = form || (path ? formFor(path) : S.form), iss = [];
+  // a raster of the running batch is judged by the settings it is written with, not by the panel
+  const f = form || (path ? planFormFor(path) : S.form), iss = [];
   const cb = path ? S.clipByFile[fkey(path)] : null;
   if (f.mode === 'cog' && f.clip_enabled && cb) {
     if (cb.status === 'outside') iss.push({ lvl: 'err', msg: 'Out of bounds', tip: cb.detail });
@@ -243,8 +244,10 @@ async function refreshFolders() {
   $('#scanOpts').style.display = dirs.length ? '' : 'none';
   for (const d of dirs) {
     try {
-      const r = await api('/api/preview', { folder: d.path, filter: S.form.folder_filter, recursive: !!S.form.recursive, suffix: S.form.output_suffix });
-      d.exists = r.exists; d.count = r.count; d.size_bytes = r.total_bytes || 0;
+      // a raster or folder that is in the list itself counts there
+      const r = await api('/api/preview', { folder: d.path, filter: S.form.folder_filter, recursive: !!S.form.recursive, suffix: S.form.output_suffix,
+        leave_out: insideFolder(d.path) });
+      d.exists = r.exists; d.count = r.count; d.size_bytes = r.total_bytes || 0; d.list = (r.files || []).map(x => x.path);
     } catch {}
   }
   renderQueue();
@@ -328,12 +331,16 @@ function renderQueue() {
   // its index counts the expanded folder list, so it cannot address a row here
   const running = jobActive();
   const curName = running ? String(S.job?.file_name || '').toLowerCase() : '';
+  const curPath = running && S.job?.file_input ? fkey(S.job.file_input) : '';        // the name alone can stand for several
+  const named = p => [baseName(p).toLowerCase(), baseName(p).toLowerCase().replace(/\.[^.]+$/, '')].includes(curName);
+  const oneOfThatName = files.filter(x => S.runSet.has(fkey(x.path)) && named(x.path)).length === 1;                  // the path comes a moment later
+  const nested = dirs.map(d => d.path + '>' + insideFolder(d.path).join('|')).join('\n');
+  if (nested !== (S.nested || '')) { S.nested = nested; setTimeout(refreshFolders, 0); }
 
   S.files.forEach((f, idx) => {
     const k = fkey(f.path);
-    const nmL = baseName(f.path).toLowerCase();
     const active = !f.isdir && !!curName && S.runSet.has(k) && !done[k]
-      && (curName === nmL || curName === nmL.replace(/\.[^.]+$/, ''));
+      && (curPath ? curPath === k : oneOfThatName && named(f.path));
     if (f.isdir) {
       rows.push(`<div class="fcard qrow dir${f.exists ? '' : ' missing'}${S.edit === k ? ' editing' : ''}" role="listitem" tabindex="0" data-idx="${idx}" draggable="true" title="Click to give this folder its own settings">
         <span class="q-ic">${ICON.folder}</span>
@@ -349,9 +356,12 @@ function renderQueue() {
 
     const inf = S.finfo[k];
     const iss = fileIssues(inf, f.path);
-    const isOob = S.form.mode === 'cog' && S.form.clip_enabled && S.clipByFile[k]?.status === 'outside';
     const dr = (!S.dryStale && S.dryByFile[k]?.status === 'ok') ? S.dryByFile[k] : null;
-    const res = done[k];
+    // results of an earlier batch stay with their rasters while the next batch runs
+    const res = done[k] || (S.written[k]?.mode === jobMode && !runFormFor(f.path) ? S.written[k] : undefined);
+    // a clip chosen after a raster was written is for the others: it stays shown as done
+    const written = res?.status === 'OK';
+    const isOob = S.form.mode === 'cog' && S.form.clip_enabled && !written && S.clipByFile[k]?.status === 'outside';
     let dims = '', typeLine = '', stHtml = '';
 
     if (inf && inf.ok) {
@@ -372,13 +382,13 @@ function renderQueue() {
 
       // problems first, then what happened, then plain information. The routed codec
       // ('acc') is not repeated here: the Output plan column already shows it.
-      const blocking = iss.filter(i => i.lvl === 'err' || i.lvl === 'warn');
+      const blocking = iss.filter(i => (i.lvl === 'err' || i.lvl === 'warn') && !(written && CLIP_MSGS.has(i.msg)));
       const info = iss.filter(i => i.lvl === 'ok');
       const issueBadge = i => `<span class="badge ${i.lvl}" title="${esc(i.tip || i.msg)}">${esc(i.msg)}</span>`;
       if (active) {
         const sp = Math.max(0, Math.min(100, S.job?.pct || 0));
         stHtml = `<div class="rowprog"><b class="rp-stage">${esc(S.job?.stage || 'Working')}</b><div class="bar rp-bar" role="progressbar" aria-label="${esc(baseName(f.path))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(sp)}"><i style="width:${sp}%"></i></div></div>`;
-      } else if (blocking.length) {
+      } else if (blocking.length && !(res && blocking[0].lvl === 'warn')) {       // a warning gives way to what happened
         stHtml = issueBadge(blocking[0]);
       } else if (running && !S.runSet.has(k)) {
         stHtml = '<span class="badge acc">Next batch</span>';

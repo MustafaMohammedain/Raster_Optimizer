@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, reproject, verify
+from . import leftovers, prepare, pyramid, reproject, verify
 from .cog_base import (  # noqa: F401  (all re-exported: other modules read cog.<NAME>)
     COMPRESS_NAMES, LOSSY, LERC_NAMES, RESAMPLING_NAMES, WARP_RESAMPLING_NAMES, WARP_RESAMPLING_GDAL,
     DEFAULT_FILTER, DEFAULT_SUFFIX, PARALLEL_MAX_RAW_MB, STREAM_RAW_MB, STREAM_CACHE_MB, STREAM_TILE_ROWS,
@@ -28,7 +28,7 @@ from .cog_plan import PlanMixin
 from .common import (BufferedFeedback as _BufferedFeedback, compute_savings,
                      file_size_bytes, fmt_bytes, gather_inputs, lerc_refusal, lossless_lerc_swap, auto_overview_resampling, paths_refer_to_same_file,
                      max_error_setting, max_error_text, route_codec, FILE_UNITS)
-from .compress import replace_output
+from .compress import replace_output, save_output
 
 # Debug only: nothing is shown unless the host sets up logging.
 _log = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # ── collect input paths (folder scans leave out earlier outputs) ──────
         own_outputs = []
         input_paths = gather_inputs(input_files, input_folders, folder_filter, recursive,
-                                    exclude_suffix=output_suffix, excluded=own_outputs)
+                                    exclude_suffix=output_suffix, excluded=own_outputs, leave_out=cfg.get('leave_out'))
         if not input_paths:
             raise COGError(
                 'No input rasters found. Add files or folders with matching rasters.')
@@ -283,7 +283,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # ── output names / existing outputs ───────────────────────────────────
         out_paths, skipped = self._plan_outputs(
             input_paths, output_folder, output_suffix, if_exists, blocksize, feedback,
-            protected_paths=own_outputs)
+            protected_paths=own_outputs, reserved_paths=cfg.get('reserved_paths'))
         for idx in skipped:
             stem = os.path.splitext(os.path.basename(input_paths[idx]))[0]
             out_mb = self._file_mb(out_paths[idx])
@@ -304,6 +304,8 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             stem     = os.path.splitext(os.path.basename(input_path))[0]
             if announce:
                 feedback.setFile(len(results), n_files, stem, idx)
+                if hasattr(feedback, 'set_input'):
+                    feedback.set_input(input_path)
             out_path = out_paths[idx]
             fb.pushInfo('-' * w)
             fb.pushInfo('  [{}/{}]  {}'.format(idx + 1, n_files, stem))
@@ -324,6 +326,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                 'or inside the data range. Writing this raster lossless instead (a NoData value below the data, '
                                 'such as -9999, keeps LERC).'.format(exc))
                     self._tl.no_lossy_lerc = True
+                    self._remove_all(self._tl.tmps, None)
                     info = self._process_one(input_path, out_path, stem, fb, *file_args) or {}
             except Exception as exc:
                 # Batch resilience: record the failure and continue.
@@ -331,6 +334,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 fb.pushInfo('  ERROR: {}'.format(status))
                 fb.pushInfo('  Continuing with next file...')
             self._remove_all(self._tl.tmps, None)
+            out_path = info.get('output') or out_path
             elapsed = time.time() - t_file
             out_mb  = self._file_mb(out_path)
             if status == 'OK':
@@ -341,7 +345,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                        mode='cog', status=status, elapsed=elapsed,
                        out_mb=out_mb, src_mb=self._file_mb(input_path),
                        input=input_path, output=out_path,
-                       compression=info.get('compression'), max_z_error=info.get('max_z_error'),
+                       compression=info.get('compression'), max_z_error=info.get('max_z_error'), written=info.get('written'),
                        verified=bool(info.get('verified')) and status == 'OK',
                        **compute_savings(src_bytes, file_size_bytes(out_path)
                                          if status == 'OK' else src_bytes))
@@ -696,6 +700,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 'Use DEFLATE, ZSTD or LZW (lossless).'.format(compress, 'palette' if pal else '1-bit'))
 
         # ── free disk space check (before the clip writes its temp file) ─────────────────────────────────────────────
+        makes_temp = clip or mask_black or active_resample
+        work_folder = (self._work_folder(output_folder, src_mb, feedback)
+                       if makes_temp or reproject.wanted(self._cfg) or self._large_image(src_ds) else output_folder)
         free_mb = self._free_disk_mb(output_folder)
         needed_mb = src_mb
         if free_mb is not None:
@@ -705,7 +712,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                      if active_resample else 1.0)
             est_src_mb = src_mb * scale
             needed_mb = est_src_mb if compress not in LOSSY else est_src_mb * 0.5
-            if clip or mask_black or active_resample:
+            if makes_temp and work_folder == output_folder:
                 needed_mb += est_src_mb  # temporary warped copy
             if free_mb < needed_mb:
                 feedback.pushInfo(
@@ -715,6 +722,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         # ── optional vector clip / black mask / resample (one warp pass) ─────
         warped = False
+        self._tl.parts = None           # set when the image is read in parts (image_clip.py)
+        self._tl.steps = None           # how many steps this raster takes, when it is a large one
+        self._tl.by_steps = bool(build_ovr and pyramid.possible(resampling) and not self._cfg.get('web_tiles')
+                                 and not reproject.wanted(self._cfg))
         if clip or mask_black or active_resample:
             t0 = time.time()
             if clip and active_resample:
@@ -729,7 +740,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                 stage_lbl, tkey = 'Masking black border', 'mask'
             self._stage(feedback, stage_lbl)
             src_ds, tmp = self._make_clip(
-                src_ds, clip, compress, thread_val, output_folder, feedback,
+                src_ds, clip, compress, thread_val, work_folder, feedback,
                 mask_black, active_resample)
             self._tl.tmps.append(tmp)
             cleanup.append(tmp)
@@ -740,6 +751,11 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             n_bands = src_ds.RasterCount
             width   = src_ds.RasterXSize
             height  = src_ds.RasterYSize
+        elif self._large_image(src_ds) and not reproject.wanted(self._cfg):
+            whole = src_ds
+            src_ds = self._skip_empty(whole, feedback) or whole
+            retagged = retagged or src_ds is not whole          # not the file itself: never reopen it by its path
+            whole = None
 
         # ── optional new coordinate system or web tile grid (after the clip, in the source's own) ──
         if reproject.wanted(self._cfg):
@@ -756,12 +772,13 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                   'used as transparency here. If it is data (e.g. NIR), set the 4th band to data.'.format(
                                       n_bands, alpha_detail))
             alg = plan.kw.pop('resampleAlg')
-            src_ds, tmp = self._warp_tmp(src_ds, compress, thread_val, output_folder, feedback, plan.kw, [],
+            src_ds, tmp = self._warp_tmp(src_ds, compress, thread_val, work_folder, feedback, plan.kw, [],
                                          plan.notes[0], 'Reproject', resample_alg=alg)
             src_ds = plan.finish(src_ds)
             nodata_masked = nodata_masked or bool(plan.bands_to_mask)
             self._tl.tmps.append(tmp)
             cleanup.append(tmp)
+            self._tl.parts = None
             timings['reproject'] = time.time() - t0
             self._step_done(feedback, 'Reproject', timings['reproject'])
             warped = True
@@ -832,8 +849,38 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
 
         # ── Step 2: overview strategy ─────────────────────────────────────────
         use_force = False
+        write_src = None                # what the COG driver gets, when that is not src_ds
+        parts = self._tl.parts if self._large_image(src_ds) and pyramid.possible(resampling) else None
 
-        if build_ovr:
+        # Built by cog_options, the same code the size estimate uses.
+        # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
+        # is about as small as level 9 and up to ~2x faster.
+        def cog_opts(overviews):
+            return cog_creation_options(
+                compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
+                max_z_error=max_z_error, blocksize=blocksize,
+                bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
+                sparse_tiles=sparse_tiles, overviews=overviews, resampling=resampling,
+                overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
+                overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
+
+        if build_ovr and parts and not self._cfg.get('web_tiles'):
+            work_folder = self._check_space(src_ds, parts, cog_opts('none'), compress, blocksize, sparse_tiles, input_path,
+                                            work_folder, output_folder, feedback)
+            t0 = time.time()
+            feedback.pushInfo('  [2/3] Overview levels (auto): {}'.format(' / '.join(str(lv) for lv in ovr_levels)))
+            steps = self._tl.steps
+            self._stage(feedback, 'Building overviews', steps and steps - 2, steps)
+            write_src = self._own_pyramid(src_ds, parts, compress, blocksize, resampling, thread_val, work_folder,
+                                          cleanup, feedback, cog_opts('force'),
+                                          verify.needs_nodata_check(src_ds, compress, max_z_error))
+            use_force = write_src is not None
+            self._tl.steps = steps if use_force else None
+            timings['ovr'] = time.time() - t0
+            if use_force:
+                self._step_done(feedback, 'Pyramid', timings['ovr'])
+
+        if build_ovr and not use_force:
             t0 = time.time()
             feedback.pushInfo(
                 '  [2/3] Overview levels (auto): {}'.format(
@@ -949,18 +996,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # IGNORE_EXISTING → OVERVIEW_COMPRESS set and must be compatible:
         #   JPEG source → JPEG (YCbCr photometric), ZSTD → ZSTD, else DEFLATE.
 
-        # Built by cog_options, the same code the size estimate uses.
-        # Compression effort (EFFORT_LEVELS): Balanced = DEFLATE 6 / ZSTD 3
-        # is about as small as level 9 and up to ~2x faster.
-        opts = cog_creation_options(
-            compress, predictor=predictor, level=level, jpeg_quality=jpeg_quality,
-            max_z_error=max_z_error, blocksize=blocksize,
-            bigtiff=getattr(self, '_bigtiff', 'IF_SAFER'), threads=thread_val,
-            sparse_tiles=sparse_tiles,
-            overviews='none' if not build_ovr else 'force' if use_force else 'ignore',
-            resampling=resampling,
-            overview_compress_ok=self._cog_option_supported('OVERVIEW_COMPRESS'),
-            overview_mze_ok=self._cog_option_supported('MAX_Z_ERROR_OVERVIEW'))
+        opts = cog_opts('none' if not build_ovr else 'force' if use_force else 'ignore')
         if self._cfg.get('web_tiles'):
             opts.append('TILING_SCHEME=GoogleMapsCompatible')   # already on that grid: GDAL does not warp again
 
@@ -984,7 +1020,9 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         # (output is identical) but needs ~1/3 of the raw raster size on disk,
         # so only when it fits.  Above STREAM_RAW_MB it is no faster or slower
         # (32-thread workstation, 93k-wide ortho: 43 s vs 37 s LZW), so big
-        # rasters keep GDAL's LZW staging.
+        # rasters keep GDAL's LZW staging.  Never with a transparency mask (JPEG
+        # from RGBA, internal masks): uncompressed, GDAL 3.13 counts dark, barely
+        # covered edge pixels as image from the second level on (12 % of the edge).
         set_cfg = getattr(gdal, 'SetThreadLocalConfigOption', gdal.SetConfigOption)
         tmp_none = False
         if build_ovr and not use_force and free_mb is not None:
@@ -992,8 +1030,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             raw_mb = width * height * n_bands * bps / 1048576.0
             tmp_mb = width * height * (n_bands + 1) * bps / 3.0 / 1048576.0
             reserve = needed_mb + tmp_mb * getattr(self, '_workers', 1) + 2048
-            if raw_mb > STREAM_RAW_MB:
-                feedback.pushInfo('  Overview staging: LZW (large raster)')
+            flags = src_ds.GetRasterBand(1).GetMaskFlags()
+            with_mask = flags & gdal.GMF_PER_DATASET and (compress == 'JPEG' or not flags & gdal.GMF_ALPHA)
+            if raw_mb > STREAM_RAW_MB or with_mask:
+                feedback.pushInfo('  Overview staging: LZW ({})'.format('transparency mask' if with_mask else 'large raster'))
             else:
                 tmp_none = free_mb > reserve
                 feedback.pushInfo('  Overview staging: {}'.format(
@@ -1030,19 +1070,24 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         tmp_out = os.path.join(
             os.path.dirname(os.path.abspath(output_path)),
             '.{}.ro_tmp_{}_{}.tif'.format(stem, os.getpid(), threading.get_ident()))
+        leftovers.note(tmp_out)
         expected = verify.snapshot(src_ds)
         alpha_to_mask = compress == 'JPEG' and alpha_last
         check_src = src_ds              # kept open to compare pixels after the write
         check_nodata = verify.needs_nodata_check(src_ds, compress, max_z_error)
         cog_drv = gdal.GetDriverByName('COG')
         try:
-            result = cog_drv.CreateCopy(
-                tmp_out, src_ds,
-                strict=0, options=opts,
-                callback=self._write_progress(tmp_out, feedback))
+            result = None
+            if use_force and parts and parts.get('written') and self._write_parts(tmp_out, parts, opts, sparse_tiles, feedback):
+                check_nodata = False            # done, tile by tile
+            else:
+                result = cog_drv.CreateCopy(
+                    tmp_out, src_ds if write_src is None else write_src,
+                    strict=0, options=opts,
+                    callback=self._write_progress(tmp_out, feedback))
         except Exception:
             # don't leave the temporary source .ovr / output behind on failure/cancel
-            src_ds = check_src = None
+            src_ds = check_src = write_src = None
             self._remove_all(cleanup, feedback)
             self._remove_tmp_output(tmp_out)
             if feedback.isCanceled():
@@ -1056,7 +1101,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
         timings['write'] = time.time() - t0
         self._step_done(feedback, 'COG write' + (' (pyramids included)' if build_ovr and not use_force else ''),
                         timings['write'])
-        src_ds = None
+        src_ds = write_src = None
         if result is not None:
             result.FlushCache()
             del result
@@ -1071,7 +1116,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             t_check = time.time()
             if build_ovr:
                 feedback.pushInfo('  Verifying output...')
-                self._stage(feedback, 'Verifying output')
+                self._stage(feedback, 'Verifying output', self._tl.steps, self._tl.steps)
                 chk = gdal.Open(tmp_out, gdal.GA_ReadOnly)
                 if chk is None:
                     raise COGError(
@@ -1135,19 +1180,20 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                 levels=' '.join(str(lv) for lv in ovr_levels)))
 
             # ── the file must still hold the same bands, georeferencing, NoData ─
-            self._stage(feedback, 'Checking output')
+            self._stage(feedback, 'Checking output', self._tl.steps, self._tl.steps)
             errors, warnings = verify.compare(expected, tmp_out, alpha_to_mask=alpha_to_mask,
                                               mask_expected=nodata_masked)
             for wmsg in warnings:
                 feedback.pushInfo('  Check    : {}'.format(wmsg))
             if errors:
                 raise COGError('Output check failed - ' + '; '.join(errors))
-            wrong = verify.sample_differs(check_src, tmp_out, compress, max_z_error, feedback.isCanceled)
+            wrong = verify.sample_differs(check_src, tmp_out, compress, max_z_error, feedback.isCanceled,
+                                          self._tl.parts['rects'] if self._tl.parts else None)
             if wrong:
                 raise COGError('Output check failed - {}. The output was not saved.'.format(wrong))
             moved = None
             if check_nodata and not feedback.isCanceled():
-                self._stage(feedback, 'Checking NoData pixels')
+                self._stage(feedback, 'Checking NoData pixels', self._tl.steps, self._tl.steps)
                 moved = verify.nodata_changed(check_src, tmp_out, feedback.isCanceled)
             check_src = None
             if feedback.isCanceled():
@@ -1159,7 +1205,7 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
             timings['check'] = time.time() - t_check
             self._step_done(feedback, 'Check', timings['check'])
 
-            replace_output(tmp_out, output_path)
+            output_path = save_output(tmp_out, output_path, feedback.pushInfo)
         except Exception:
             check_src = None            # Windows: an open file cannot be deleted
             self._remove_tmp_output(tmp_out)
@@ -1203,6 +1249,10 @@ class COGConverter(PlanMixin, ClipMixin, HelperMixin):
                                                       for v, k in share[:4]))
         feedback.pushInfo('  Output   : {:.1f} MB  ({:.1f}% of {:.1f} MB)'.format(
             out_mb, ratio, src_mb))
-        return dict(compression=compress, verified=True,
-                    max_z_error=max_z_error if compress in LERC_NAMES else None)
+        # what this file was written with, for the report: the settings on the screen may be others by then
+        return dict(output=output_path, compression=compress, verified=True, max_z_error=max_z_error if compress in LERC_NAMES else None,
+                    written=dict(quality=jpeg_quality if compress in LOSSY else None, blocksize=blocksize,
+                                 resampling=resampling if build_ovr else None,
+                                 clip=os.path.basename(clip['path']) if clip else None,
+                                 pixel_size=active_resample['pixel_size'] if active_resample else None, mask_black=bool(mask_black)))
 

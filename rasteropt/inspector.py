@@ -194,6 +194,23 @@ class _KeepAuxXml:
         return False
 
 
+def _pixel_on_ground(srs, gt, height):
+    """Width and height of a pixel in metres, in the middle of a raster in degrees; None for any other raster. One
+    degree east is shorter than one degree north (at 22 degrees north 103 and 111 km), so a pixel that is square on the
+    ground has two different sizes in degrees."""
+    if srs is None or not srs.IsGeographic() or gt[2] or gt[4]:
+        return None
+    try:
+        unit = srs.GetAngularUnits() or math.pi / 180
+        lat = (gt[3] + 0.5 * height * gt[5]) * unit
+        a, inv = srs.GetSemiMajor(), srs.GetInvFlattening()
+        e2 = (2 - 1 / inv) / inv if inv else 0.0
+        w = math.sqrt(1 - e2 * math.sin(lat) ** 2)
+        return abs(gt[1]) * unit * a * math.cos(lat) / w, abs(gt[5]) * unit * a * (1 - e2) / w ** 3
+    except Exception:
+        return None
+
+
 def _extent_to_wgs84(srs, extent):
     """Transform [minx, miny, maxx, maxy] to WGS84 [minLon, minLat, maxLon, maxLat]."""
     if srs is None or not extent or len(extent) != 4:
@@ -277,12 +294,15 @@ def _inspect_raster(path):
     else:
         info['proj_type'] = 'None'
 
-    gt = ds.GetGeoTransform(can_return_null=True)
+    gt, ground = ds.GetGeoTransform(can_return_null=True), None
     if gt:
         px, py = abs(gt[1]), abs(gt[5])
         info['pixel_size'] = [gt[1], py]
         info['rotated'] = bool(gt[2] or gt[4])
+        ground = _pixel_on_ground(srs, gt, h)
         info['non_square_px'] = bool(px > 0 and py > 0 and abs(px - py) > 1e-4 * max(px, py))
+        if ground and abs(ground[0] - ground[1]) < 0.01 * max(ground):
+            info['non_square_px'] = False       # in degrees: two numbers, the same length on the ground
         xs = [gt[0], gt[0] + w * gt[1] + h * gt[2]]
         ys = [gt[3], gt[3] + w * gt[4] + h * gt[5]]
         extent = [min(xs), min(ys), max(xs), max(ys)]
@@ -441,7 +461,8 @@ def _inspect_raster(path):
                               detail='Missing CRS' if gt else ('Missing geotransform' if info.get('crs') else 'No CRS or geotransform attached')))
     if info.get('non_square_px'):
         gis_notes.append(dict(lvl='warn', label='Non-square pixels',
-                              detail='X ({:g}) and Y ({:g}) pixel sizes differ'.format(abs(gt[1]), abs(gt[5]))))
+                              detail='X ({:g}) and Y ({:g}) pixel sizes differ'.format(abs(gt[1]), abs(gt[5]))
+                              + (', also on the ground: {:.4g} x {:.4g} m'.format(*ground) if ground else '')))
     if info.get('rotated'):
         gis_notes.append(dict(lvl='info', label='Rotated geotransform',
                               detail='Raster grid is rotated/skewed relative to CRS north'))

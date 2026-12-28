@@ -68,6 +68,21 @@ class TestPureLogic(unittest.TestCase):
         self.assertIn("MAX_Z_ERROR=0.5", opts)
         self.assertFalse(any(o.startswith("PREDICTOR=") for o in opts))
 
+    def test_other_batches_of_a_run(self):
+        # rasters with other settings are written by another batch: neither they nor their outputs are written to, or read twice
+        for mode in ("overwrite", "skip", "rename"):
+            outs, skipped, _same = compress.plan_outputs(["C:/a/x.tif"], "D:/out", "_c", if_exists=mode, exists_fn=lambda p: False,
+                                                         reserved_paths=["D:/out/x_c.tif", "D:/out/x_c_2.tif"])
+            self.assertEqual((os.path.basename(outs[0]), skipped), ("x_c_3.tif", []))
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "sub", "deep"))
+            for name in ("a.tif", "b.tif", "sub/c.tif", "sub/deep/d.tif", "sub2.tif"):
+                open(os.path.join(td, *name.split("/")), "w").close()
+            got = common.gather_inputs([], [td], "*.tif", True, leave_out=[os.path.join(td, "a.tif"), os.path.join(td, "sub")])
+            self.assertEqual([os.path.basename(p) for p in got], ["b.tif", "sub2.tif"])
+            got = common.gather_inputs([os.path.join(td, "a.tif")], [], "*.tif", True, leave_out=[td])
+            self.assertEqual(len(got), 1)                       # a file that was added by itself is always kept
+
     def test_plan_outputs(self):
         outs, skipped, same = compress.plan_outputs(["C:/a/x.tif", "C:/b/x.tif"], "D:/out", "_c")
         self.assertEqual(os.path.basename(outs[0]), "x_c.tif")

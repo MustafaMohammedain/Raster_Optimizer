@@ -56,6 +56,7 @@ it finds that has the COG driver and passes a write test.
 | `--watch SECONDS` | Keep running and process each new raster in the input folders once it is complete: the same size and date on two looks in a row. Ctrl+C stops it. Existing outputs are skipped unless `--if-exists` says otherwise |
 | `--nodata-mask` | JPEG / WebP: store NoData as an exact on/off mask instead of a pixel value, so the edges stay clean |
 | `--sparse` | Do not write empty tiles (`SPARSE_OK=TRUE`) |
+| `--temp-folder DIR` | Folder for the temporary rasters of a clip, a new pixel size and the overviews of very large images. Default: next to the output, or a local folder when the output is on a network drive and the local drive has room |
 | `-c, --compression CODEC` | `DEFLATE`, `ZSTD`, `LZW`, `JPEG`, `WEBP`, `LERC`, `LERC_DEFLATE` or `LERC_ZSTD` |
 | `--auto-route` | Pick the codec per raster (see below). `-c` is then ignored |
 | `-q, --quality N` | JPEG or WebP quality, 1–100 |

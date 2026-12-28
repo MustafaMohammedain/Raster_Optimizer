@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from . import prepare, verify
+from . import leftovers, prepare, verify
 from .common import (DTYPE_BYTES, IF_EXISTS_MODES, BufferedFeedback as _BufferedFeedback,
                      compute_savings, detect_slow_drives, detect_system_resources,
                      file_size_bytes, fmt_bytes, fmt_time, gather_inputs, path_key,
@@ -245,7 +245,8 @@ def build_creation_options(
     return opts, extra, notes
 
 
-def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="rename", same_folder=False, exists_fn=None, valid_fn=None, protected_paths=None):
+def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="rename", same_folder=False, exists_fn=None, valid_fn=None, protected_paths=None,
+                 reserved_paths=None):
     """Compute non-colliding output paths and skipped indexes.
 
     Returns ``(out_paths, skipped_indexes, same_file_errors)`` where:
@@ -255,7 +256,8 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
 
     An output never lands on ANOTHER input of the batch (it gets ``_2``,
     ``_3`` ... like two inputs with the same name), so no input is
-    overwritten before it is read.
+    overwritten before it is read.  The same goes for ``reserved_paths``: rasters and
+    outputs of the other batches of a run (rasters with other settings).
     """
     use_os_samefile = exists_fn is None or exists_fn is os.path.exists
     exists_fn = exists_fn or os.path.exists
@@ -274,8 +276,8 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
     out_paths = []
     skipped = []
     same_errors = {}
-    taken_keys = set()
-    taken_reals = set()
+    taken_keys = {path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
+    taken_reals = {real_path_key(os.path.normpath(p)) for p in reserved_paths or () if p}
 
     for idx, src_norm in enumerate(src_norms):
         src_key = src_keys[idx]
@@ -334,6 +336,24 @@ def plan_outputs(input_paths, output_folder, suffix=DEFAULT_SUFFIX, if_exists="r
                 skipped.append(idx)
 
     return out_paths, skipped, same_errors
+
+
+def save_output(tmp_path, out_path, say):
+    """replace_output(), but a finished file is never thrown away: when the output cannot be replaced, on Windows because it
+    is open in another program, it stays under a name of its own. Returns the path it has."""
+    try:
+        replace_output(tmp_path, out_path)
+        return out_path
+    except OSError as exc:
+        base, ext = os.path.splitext(out_path)
+        kept = "{} {}{}".format(base, time.strftime("%H%M%S"), ext)
+        try:
+            replace_output(tmp_path, kept)
+        except OSError:
+            raise exc
+        say("  WARNING: {} could not be replaced ({}). Is it open in another program? The finished file is kept here: {}".format(
+            os.path.basename(out_path), exc.strerror or exc, kept))
+        return kept
 
 
 def replace_output(tmp_path, out_path):
@@ -404,7 +424,7 @@ class RasterCompressor:
         # Collect input paths (folder scans leave out earlier outputs of this tool)
         own_outputs = []
         input_paths = gather_inputs(input_files, input_folders, folder_filter, recursive,
-                                    exclude_suffix=output_suffix, excluded=own_outputs)
+                                    exclude_suffix=output_suffix, excluded=own_outputs, leave_out=cfg.get("leave_out"))
 
         if not input_paths:
             raise CompressError("No input rasters found. Add files or folders with matching rasters.")
@@ -525,6 +545,7 @@ class RasterCompressor:
             same_folder=same_folder,
             valid_fn=self._output_valid,
             protected_paths=own_outputs,
+            reserved_paths=cfg.get("reserved_paths"),
         )
 
         results = []
@@ -603,6 +624,8 @@ class RasterCompressor:
             stem = os.path.splitext(fname)[0]
             if announce:
                 feedback.set_file(len(results), n_files, fname, idx)
+                if hasattr(feedback, "set_input"):
+                    feedback.set_input(input_paths[idx])
             fb.push_info("-" * w)
             fb.push_info("  [{}/{}]  {}".format(idx + 1, n_files, fname))
             fb.push_info("  In  : {}".format(src_path))
@@ -628,6 +651,7 @@ class RasterCompressor:
                 status = str(exc) or exc.__class__.__name__
                 fb.push_info("  ERROR: {}".format(status))
             elapsed = time.time() - t0
+            out_path = meta.get("output") or out_path
             fin_bytes = file_size_bytes(out_path) if status == "OK" else meta.get("attempted_bytes", 0)
             sv = compute_savings(orig_bytes, fin_bytes if status == "OK" else orig_bytes)
             if status == "OK":
@@ -667,6 +691,7 @@ class RasterCompressor:
                 src_compression=meta.get("src_compression"),
                 compression=meta.get("compression"),
                 max_z_error=meta.get("max_z_error"),
+                written=meta.get("written"),
                 notes=meta.get("notes") or [],
                 verified=bool(meta.get("verified")) and status == "OK",
                 attempted_bytes=meta.get("attempted_bytes"),
@@ -771,6 +796,7 @@ class RasterCompressor:
                 threading.get_ident(),
             ),
         )
+        leftovers.note(tmp_path)
         set_local = getattr(gdal, "SetThreadLocalConfigOption", gdal.SetConfigOption)
         get_local = getattr(gdal, "GetThreadLocalConfigOption", gdal.GetConfigOption)
         try:
@@ -942,8 +968,9 @@ class RasterCompressor:
                 raise CompressError("Cancelled")
 
             # Optional internal overviews (same codec / predictor as the main image)
+            resampling = None
             if build_ovr:
-                self._build_overviews(tmp_path, dict(p, compression=eff_comp, predictor=eff_pred),
+                resampling = self._build_overviews(tmp_path, dict(p, compression=eff_comp, predictor=eff_pred),
                                       has_ct, dtype_name, fb, base_pct=translate_weight, nbits=nbits)
                 if fb.is_canceled():
                     raise CompressError("Cancelled")
@@ -985,9 +1012,10 @@ class RasterCompressor:
                 )
 
             # Atomic rename onto final destination (stale side files of an old output removed)
-            replace_output(tmp_path, out_path)
+            saved_as = save_output(tmp_path, out_path, fb.push_info)
             fb.set_progress(100)
             return dict(
+                output=saved_as,
                 options=creation_opts,
                 dtype=dtype_name,
                 dims="{}x{}".format(width, height),
@@ -995,6 +1023,8 @@ class RasterCompressor:
                 src_compression=src_comp,
                 compression=eff_comp,
                 max_z_error=limit if eff_comp in LERC_COMPRESSIONS else None,
+                written=dict(quality=p["jpeg_quality"] if eff_comp in LOSSY_COMPRESSIONS else None,
+                             blocksize=p["blocksize"] if p["tiled"] else None, resampling=resampling),
                 notes=notes,
                 kept_original=False,
                 verified=True,
@@ -1072,6 +1102,7 @@ class RasterCompressor:
 
                 ds.BuildOverviews(resamp, factors, callback=ovr_cb)
                 ds.FlushCache()
+                return resamp
             finally:
                 for k, v in saved.items():
                     set_local(k, v)

@@ -84,6 +84,7 @@ function syncFormToDom() {
     const k = el.dataset.k;
     if (!(k in f)) return;
     if (el.type === 'checkbox') el.checked = !!f[k];
+    else if (el.type === 'number' && el === document.activeElement && (f[k] === '' || Number(el.value) === Number(f[k]))) return;      // being typed: "1.0" on the way to "1.05"
     else if (el.value !== String(f[k] ?? '')) el.value = String(f[k] ?? '');
   });
 
@@ -241,7 +242,7 @@ function renderFormVisibility() {
   const vis = id => $(id).style.display !== 'none';
   const codecName = codecLabel(comp);
   const cparts = auto ? [] : [codecName];
-  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeText(f)}` : 'lossless');
+  if (vis('#rowMaxZError')) cparts.push(mzeVal > 0 ? `±${mzeText(f)}` : 'max error missing');
   if (vis('#rowEffort')) cparts.push({ fast: 'Fast', balanced: 'Balanced', max: 'Smallest' }[f.effort] || f.effort);
   if (vis('#rowZlevel')) cparts.push(auto ? `DEFLATE ${f.zlevel}` : `level ${f.zlevel}`);
   if (vis('#rowZstdLevel')) cparts.push(auto ? `ZSTD ${f.zstd_level}` : `level ${f.zstd_level}`);
@@ -481,7 +482,7 @@ async function runEstimate(auto = false) {
   const files = S.files.filter(x => !x.isdir).map(x => x.path);
   const folders = S.files.filter(x => x.isdir).map(x => x.path);
   if (!files.length && !folders.length) { if (!auto) toast('Add at least one raster first.', 'info'); return; }
-  if (jobActive()) return;
+  if (jobActive() || S.files.some(x => needsMaxError(formFor(x.path)))) return;
   S.dryBusy = true;
   _estAgain = false;
   renderDiskBudget();
@@ -490,7 +491,7 @@ async function runEstimate(auto = false) {
     // one estimate per settings group (rasters with their own settings are measured with them)
     const res = { files: [], total_est_bytes: 0, count: 0, seconds: 0 };
     for (const g of runGroups(S.files)) {
-      const part = await api('/api/estimate', { cfg: effectiveCfg({ input_files: g.files, input_folders: g.folders }, g.form) });
+      const part = await api('/api/estimate', { cfg: effectiveCfg({ input_files: g.files, input_folders: g.folders, leave_out: g.leave_out }, g.form) });
       if (_estAgain || jobActive()) return;     // settings changed or a run started: measure again later
       res.files.push(...(part.files || []));
       res.total_est_bytes += part.total_est_bytes || 0;
@@ -568,14 +569,17 @@ function renderDiskBudget() {
   const free = S.disk?.free ?? null;
   const tile = $('#sumDiskTile');
   if (free != null && free > 0 && measured) {
-    const p = est / free * 100, rem = free - est;
+    // very large images: the temporary files of the largest one need room next to the outputs
+    const temp = Math.max(0, ...S.files.map(x => (!x.isdir && measuredFor(x)?.temp_bytes) || 0));
+    const p = (est + temp) / free * 100, rem = free - est;
     const cls = p >= 95 ? 'err' : p >= 70 ? 'warn' : '';
     const verdict = p >= 95 ? 'Insufficient space' : p >= 70 ? 'Disk space tight' : 'Fits comfortably';
     const kind = /^[a-z]+$/i.test(S.disk.kind || '') ? ` (${S.disk.kind.toUpperCase()})` : '';
     $('#sumDisk').textContent = `${fmtBytes(free)} free`;
     $('#sumDiskSub').textContent = verdict + (S.disk.drive ? ` on ${S.disk.drive}${kind}` : '');
     tile.className = 'sum-tile' + (cls ? ' ' + cls : '');
-    tile.title = rem >= 0 ? `After the batch: ${fmtBytes(rem)} left` : `Short by ${fmtBytes(-rem)}`;
+    tile.title = (rem >= 0 ? `After the batch: ${fmtBytes(rem)} left` : `Short by ${fmtBytes(-rem)}`)
+      + (temp ? `. During it, up to ${fmtBytes(temp)} more for temporary files` : '');
   } else if (free != null && free > 0) {
     $('#sumDisk').textContent = `${fmtBytes(free)} free`;
     $('#sumDiskSub').textContent = 'Waiting for the size measurement';
@@ -590,11 +594,14 @@ function renderDiskBudget() {
 }
 
 // ── Instant Out-of-Bounds Clip Pre-Flight Checker (No Map) ───────────────────
+// The rasters of a running batch keep the clip they were started with, so a clip chosen for the next
+// rasters says nothing about them: not checked, not marked, not offered for removal.
 let _clipTimer = null;
+function clipCheckPaths() { return S.files.filter(x => !x.isdir && !runFormFor(x.path)).map(x => x.path); }
 function scheduleClipCheck() {
   clearTimeout(_clipTimer);
   const f = S.form;
-  const filePaths = S.files.filter(x => !x.isdir).map(x => x.path);
+  const filePaths = clipCheckPaths();
   if (f.mode !== 'cog' || !f.clip_enabled || !(f.clip_path || '').trim() || !filePaths.length || !S.engine) {
     S.clipCheck = null;
     S.clipByFile = {};
@@ -608,7 +615,7 @@ function scheduleClipCheck() {
 
 async function runClipCheck() {
   const f = S.form;
-  const filePaths = S.files.filter(x => !x.isdir).map(x => x.path);
+  const filePaths = clipCheckPaths();
   if (f.mode !== 'cog' || !f.clip_enabled || !(f.clip_path || '').trim() || !filePaths.length || !S.engine) return;
   S.clipBusy = true;
   renderClipBoundsBar();
@@ -635,7 +642,7 @@ async function runClipCheck() {
 
 function removeOutOfBounds() {
   const before = S.files.length;
-  S.files = S.files.filter(x => x.isdir || S.clipByFile[fkey(x.path)]?.status !== 'outside');
+  S.files = S.files.filter(x => x.isdir || runFormFor(x.path) || S.clipByFile[fkey(x.path)]?.status !== 'outside');
   const removed = before - S.files.length;
   if (removed > 0) {
     markDryRunStale();

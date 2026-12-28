@@ -35,7 +35,10 @@ function runChecks() {
   } else if (!f.auto_route && !f.type_chosen) {
     blocker = 'Choose Lossless or Lossy under Compression type';
     hints.push({ cls: 'warn', msg: 'Choose Lossless or Lossy under Compression type.' });
-  } else if (!f.auto_route && LERC.has(f.compression) && f.max_z_error !== '' && (!isFinite(Number(f.max_z_error)) || Number(f.max_z_error) < 0)) {
+  } else if (needsMaxError(f) || S.files.some(x => needsMaxError(formFor(x.path)))) {
+    blocker = 'Enter a LERC max error above 0';
+    hints.push({ cls: 'warn', msg: 'Enter a LERC max error above 0, or choose Lossless.' });
+  } else if (!f.auto_route && LERC.has(f.compression) && (!isFinite(Number(f.max_z_error)) || Number(f.max_z_error) < 0)) {
     blocker = 'Enter a non-negative LERC max error';
     hints.push({ cls: 'warn', msg: 'LERC max error must be 0 (lossless) or greater.' });
   }
@@ -64,7 +67,7 @@ function renderRunState() {
 
   let badFiles = 0;
   for (const x of S.files) {
-    if (!x.isdir && !formFor(x.path).auto_route && fileIssues(S.finfo[fkey(x.path)], x.path).some(i => i.lvl === 'err')) badFiles++;
+    if (!x.isdir && !runFormFor(x.path) && !formFor(x.path).auto_route && fileIssues(S.finfo[fkey(x.path)], x.path).some(i => i.lvl === 'err')) badFiles++;
   }
   if (badFiles && !blocker) {
     hints.push({
@@ -114,7 +117,8 @@ function renderRunState() {
   } else { qb.hidden = true; if (active) S.queueNext = false; }   // kept when the batch ends: pollOnce starts the next one
 }
 
-async function startBatch(overrideFiles = null) {
+// ``follows``: started by itself after the batch before it (files added during that one), whose results stay listed.
+async function startBatch(overrideFiles = null, follows = false) {
   if (jobActive()) {
     if (S.job.state === 'running') {
       const ok = await ask('Cancel batch?', '<p>Stop after the current GDAL step finishes?</p>', 'Cancel batch', true, 'Keep running');
@@ -124,6 +128,7 @@ async function startBatch(overrideFiles = null) {
     api('/api/cancel', {}).catch(e => toast(e.message, 'err'));
     return;
   }
+  if (S.starting) return;          // a second click before the engine has started, or between two settings groups
   storeOwn();
   // the queue items to run (all, or the ones asked for: one raster, a retry, the auto-run of new files)
   const want = overrideFiles ? new Set(overrideFiles.map(fkey)) : null;
@@ -143,8 +148,11 @@ async function startBatch(overrideFiles = null) {
   // rasters with the same settings run as one engine batch; the batches run one after another
   const groups = runGroups(items);
   S.runPlan = groups.slice(1);
-  S.chainResults = [];
-  S.runEst = {};                 // estimates this run starts with, to compare with the real sizes
+  for (const r of (S.job?.results || [])) if (r.input && r.status === 'OK') S.written[fkey(r.input)] = r;
+  for (const g of groups) for (const p of g.files) delete S.written[fkey(p)];
+  S.chainResults = follows ? [...(S.job?.results || [])] : [];
+  S.chainSecs = follows ? S.job?.elapsed || 0 : 0;
+  if (!follows) S.runEst = {};   // estimates this run starts with, to compare with the real sizes
   for (const [k, v] of Object.entries(S.dryByFile)) if (!S.dryStale && v.status === 'ok') S.runEst[k] = v.est_bytes;
   // what each raster is run with, frozen for the queue's Output plan until the run ends
   S.runForms = {};
@@ -154,14 +162,16 @@ async function startBatch(overrideFiles = null) {
   // button, also when this run covers only some of them (one raster, retry, auto-run)
   S.runSet = new Set([...items.filter(x => !x.isdir).map(x => x.path),
                       ...S.files.filter(x => !x.isdir).map(x => x.path)].map(fkey));
-  $('#log').textContent = '';
+  if (!follows) $('#log').textContent = '';
   await startGroup(groups[0], groups.length);
 }
 
 // One engine batch: the rasters of one settings group.
 async function startGroup(g, total = 0) {
-  const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders }, g.form);
+  const made = S.chainResults.map(r => r.output).filter(Boolean);      // an output in an input folder is not a new raster
+  const cfg = effectiveCfg({ input_files: g.files, input_folders: g.folders, leave_out: [...(g.leave_out || []), ...made], reserved_paths: reservedPaths(g) }, g.form);
   S.lastJobCfg = { ...cfg };
+  S.groupCount = g.count || g.files.length;
   for (const p of g.files) S.runSet.add(fkey(p));
   S.logSince = 0;
   if (total > 1 || S.chainResults.length) {
@@ -169,10 +179,13 @@ async function startGroup(g, total = 0) {
     appendLog($('#log'), [`── Settings group: ${n} item${n === 1 ? '' : 's'}, ${g.form.auto_route ? 'Auto-route' : codecLabel(g.form.compression)}`
       + `${S.runPlan.length ? ` (${S.runPlan.length} more group${S.runPlan.length === 1 ? '' : 's'} after this)` : ''} ──`]);
   }
+  S.starting = true;
   try {
     await api('/api/run', { cfg, form: batchForm() });
+    S.starting = false;
     pollOnce();
   } catch (e) { S.runPlan = []; savePlan(); toast(e.message, 'err'); }
+  finally { S.starting = false; }
 }
 
 // What the size estimate said before the batch, next to the real size: "est. 120 MB (+3.1%)".
@@ -200,9 +213,26 @@ function logEstimateVsActual(j) {
 }
 
 // ── Batch Audit Report Export (Self-Contained HTML) ──────────────────────────
+// What a file was written with, as the engine reported it. Not from the settings: those of a run with several groups are
+// the ones of the last group, and after a restart whatever is set now.
+function writtenAs(r) {
+  const w = r.written || {};
+  if (!r.compression) return '';
+  return codecLabel(r.compression) + (w.quality ? ` quality ${w.quality}` : r.max_z_error ? `, max error ${Number(r.max_z_error)}` : '');
+}
+function transformsOf(r) {
+  const w = r.written || {};
+  return [w.pixel_size && `Pixel ${w.pixel_size}`, w.clip && `Clip (${w.clip})`, w.mask_black && 'Mask (0,0,0)'].filter(Boolean).join(' · ') || 'None';
+}
+// Every answer that the files give, or how many there are when a line cannot hold them.
+function allOf(rows, of) {
+  const found = [...new Set(rows.map(of).filter(Boolean))];
+  return found.length > 3 ? `${found.length} different ones` : found.join(' / ') || '—';
+}
+
 function buildAuditReportHtml() {
   const j = S.job;
-  const cfg = S.lastJobCfg || effectiveCfg();
+  const cfg = S.lastJobCfg;           // null after a restart: then only what the engine reported is shown
   const res = j?.results || [];
   const okRows = res.filter(r => r.status === 'OK');
   const skipRows = res.filter(r => r.status === 'SKIPPED' || r.status === 'SKIPPED_LARGER');
@@ -213,7 +243,7 @@ function buildAuditReportHtml() {
   const pct = totOrig > 0 ? (saved / totOrig) * 100 : 0;
   const avgMbs = (j?.elapsed || 0) > 0 ? ((totOrig / 1048576) / j.elapsed).toFixed(1) : '—';
   const nowStr = new Date().toLocaleString();
-  const modeLbl = (j?.mode || cfg.mode) === 'compress' ? 'Compress (GeoTIFF)' : 'Optimize (Cloud Optimized GeoTIFF)';
+  const modeLbl = j?.mode === 'compress' ? 'Compress (GeoTIFF)' : 'Optimize (Cloud Optimized GeoTIFF)';
   const finalPctW = totOrig > 0 ? Math.max(2, Math.min(100, Math.round((totFin / totOrig) * 100))) : 100;
 
   const rowsHtml = res.map((r, i) => {
@@ -228,6 +258,7 @@ function buildAuditReportHtml() {
       <td class="mono">${i + 1}</td>
       <td><b>${esc(r.name || r.stem)}</b><div class="path">${esc(r.output || r.input || '')}</div>${note ? `<div class="note ${cls}">${esc(note)}</div>` : ''}</td>
       <td><span class="pill ${cls}">${esc(stLbl)}</span></td>
+      <td>${ok && writtenAs(r) ? esc(writtenAs(r)) : '—'}</td>
       <td class="r mono">${fmtBytes(r.original_bytes)}</td>
       <td class="r mono">${ok ? fmtBytes(r.final_bytes) : '—'}</td>
       <td class="r mono ${ok ? (rp >= 0 ? 'good' : 'warn') : ''}">${redTxt}</td>
@@ -290,7 +321,7 @@ function buildAuditReportHtml() {
   </header>
 
   <section class="kpis">
-    <div class="kpi"><span>Files Processed</span><b>${okRows.length} / ${j?.file_count || res.length}</b></div>
+    <div class="kpi"><span>Files Processed</span><b>${okRows.length} / ${runTotal(j)}</b></div>
     <div class="kpi"><span>Original Footprint</span><b>${fmtBytes(totOrig)}</b></div>
     <div class="kpi"><span>Output Footprint</span><b>${fmtBytes(totFin)}</b></div>
     <div class="kpi ${saved >= 0 ? 'ok' : ''}"><span>${saved >= 0 ? 'Total Space Saved' : 'Total Size Increase'}</span><b>${Math.abs(pct).toFixed(1)}% (${fmtBytes(Math.abs(saved))})</b></div>
@@ -309,11 +340,11 @@ function buildAuditReportHtml() {
     <div class="card-h"><span>Applied Processing Profile</span></div>
     <div class="card-b kv">
       <div><span>Pipeline</span><b>${esc(modeLbl)}</b></div>
-      <div><span>Compression</span><b>${cfg.auto_route ? 'Auto-route by data type' : esc(cfg.compression) + (LERC.has(cfg.compression) ? ` (max error ${esc(mzeText(cfg))})` : '')}</b></div>
-      <div><span>Tiling &amp; Block Size</span><b>${(cfg.mode === 'cog' || cfg.tiled) ? `${cfg.blocksize} × ${cfg.blocksize} px` : 'Stripped'}</b></div>
-      <div><span>Overview Pyramids</span><b>${cfg.overviews ? `Yes (${esc(cfg.resampling)})` : 'None'}</b></div>
-      <div><span>Transforms</span><b>${cfg.mode === 'cog' ? ([cfg.pixel_size_enabled && `Pixel ${cfg.pixel_size}`, cfg.clip_enabled && `Clip (${baseName(cfg.clip_path)})`, cfg.mask_black && 'Mask (0,0,0)'].filter(Boolean).join(' · ') || 'None') : 'N/A'}</b></div>
-      <div><span>Output Suffix &amp; Policy</span><b>${esc(cfg.output_suffix || '(none)')} &middot; ${esc(cfg.if_exists)}</b></div>
+      <div><span>Compression</span><b>${esc(allOf(okRows, writtenAs))}</b></div>
+      <div><span>Tiling &amp; Block Size</span><b>${esc(allOf(okRows, r => r.written && (r.written.blocksize ? `${r.written.blocksize} × ${r.written.blocksize} px` : 'Stripped')))}</b></div>
+      <div><span>Overview Pyramids</span><b>${esc(allOf(okRows, r => r.written && (r.written.resampling ? `Yes (${r.written.resampling})` : 'None')))}</b></div>
+      <div><span>Transforms</span><b>${j?.mode === 'compress' ? 'N/A' : esc(allOf(okRows, r => r.written && transformsOf(r)))}</b></div>
+      <div><span>Output Suffix &amp; Policy</span><b>${cfg ? `${esc(cfg.output_suffix || '(none)')} &middot; ${esc(cfg.if_exists)}` : '—'}</b></div>
     </div>
   </section>
 
@@ -321,7 +352,7 @@ function buildAuditReportHtml() {
     <div class="card-h"><span>Per-File Results (${res.length})</span></div>
     <div style="overflow-x:auto">
       <table>
-        <thead><tr><th>#</th><th>Raster &amp; Output Path</th><th>Status</th><th class="r">Original</th><th class="r">Output</th><th class="r">Reduction</th><th class="r">Time</th></tr></thead>
+        <thead><tr><th>#</th><th>Raster &amp; Output Path</th><th>Status</th><th>Compression</th><th class="r">Original</th><th class="r">Output</th><th class="r">Reduction</th><th class="r">Time</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table>
     </div>
@@ -417,12 +448,17 @@ function renderJob() {
   $('#viewWork .batchbar').classList.toggle('running', active);
   if (active) {
     const done = (j.results || []).length;
-    const tot = Math.max(1, j.file_count || 1);
+    const tot = Math.max(1, runTotal(j));
     const overall = Math.min(100, Math.round(((done + (j.pct || 0) / 100) / tot) * 100));
     const step = Math.round(Math.max(0, Math.min(100, j.pct || 0)));
     $('#progName').textContent = j.file_name || 'Working…';
-    $('#progFileNo').textContent = j.file_name ? `File ${Math.min(done + 1, tot)} of ${tot} · ` : '';
+    const no = [j.file_name && (tot > 1 || !j.steps) && `File ${Math.min(done + 1, tot)} of ${tot}`, j.steps && `Step ${j.step} of ${j.steps}`].filter(Boolean);
+    $('#progFileNo').textContent = no.map(t => t + ' · ').join('');
     $('#stageTxt').textContent = j.stage || 'Processing';
+    $('.pg-name').classList.toggle('long', no.length > 1);
+    const left = j.state === 'running' && j.steps ? timeLeft(j.left) : '';
+    $('#leftTxt').hidden = !left;
+    $('#leftTxt').textContent = left && `${left} left in this step`;
     $('#progPct').textContent = `${overall}%`;
     $('#barAll').setAttribute('aria-valuenow', overall);
     $('#barAll i').style.width = `${overall}%`;
@@ -460,7 +496,7 @@ function renderJob() {
     const sumCls = active ? '' : (failRows.length ? 'err' : 'ok');
     const summary = `<div class="rsum ${sumCls}">
       <div class="rsum-title">
-        <b>${active ? `Running (${res.length}/${j.file_count || res.length})` : `${okRows.length} of ${j.file_count || res.length} ${j.mode === 'compress' ? 'compressed' : 'converted'}`}</b>
+        <b>${active ? `Running (${res.length}/${runTotal(j)})` : `${okRows.length} of ${runTotal(j)} ${j.mode === 'compress' ? 'compressed' : 'converted'}`}</b>
         <span>${[skipRows.length && `${skipRows.length} skipped`, failRows.length && `${failRows.length} failed`, `took ${fmtTime(j.elapsed)}`].filter(Boolean).join(', ').replace(/^./, c => c.toUpperCase())}</span>
       </div>
       <div class="rstats">

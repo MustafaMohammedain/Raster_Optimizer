@@ -352,7 +352,8 @@ class TestServerAndWebContract(unittest.TestCase):
         self.assertIn("if (jobActive() && !opts.restore) S.queueNext = true", js)
         self.assertIn("addPaths(d.job.inputs, { restore: true", js)
         self.assertIn("addPaths(queued, { restore: true", js)
-        self.assertIn("['done', 'partial'].includes(S.job.state)", js)   # never after Cancel
+        self.assertIn("const ended = ['done', 'partial', 'failed'].includes(S.job.state)", js)      # never after Cancel ("stopped")
+        self.assertIn("if (extra.length && ended)", js)
 
     def test_app_start_validates_lerc_capabilities_and_max_z_error(self):
         st = ro_app.AppState.__new__(ro_app.AppState)

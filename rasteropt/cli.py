@@ -42,6 +42,8 @@ def _add_common_io(p, default_suffix):
     p.add_argument("--cache-mb", type=int, default=0, help="GDAL cache MB (0 = Auto streaming).")
     p.add_argument("--files-at-once", default="auto", help="Parallel small files: auto, 1, 2, 4.")
     p.add_argument("--sparse", action="store_true", help="Skip empty tiles (SPARSE_OK=TRUE).")
+    p.add_argument("--temp-folder", default="", metavar="DIR",
+                   help="Folder for temporary rasters. Default: next to the output, or a local folder when that is a network drive.")
     p.add_argument("--mosaic", default="", metavar="NAME",
                    help="Merge all inputs into one output called NAME (same grid, last raster on top, no blending). Needs -o.")
     p.add_argument("--split", type=int, default=0, metavar="PIXELS",
@@ -203,7 +205,7 @@ def _run_worker(eng, cfg, rows=None, log=None):
                 print(rest, flush=True, file=log)
             elif tag == "R" and rows is not None:
                 rows.append(json.loads(rest))
-            elif tag not in ("P", "F", "S", "R", "D"):
+            elif tag not in ("P", "F", "I", "S", "T", "R", "D"):
                 print(line, flush=True, file=log)
         return proc.wait()
     finally:
@@ -356,7 +358,7 @@ def main(argv=None):
         fourth_band=getattr(args, "fourth_band", "auto"),
         keep_lossless_lerc=bool(getattr(args, "keep_lossless_lerc", False)),
         quality_mode="lossless" if getattr(args, "lossless_only", False) else "",
-        blocksize=args.blocksize, sparse_tiles=args.sparse, nodata_mask=args.nodata_mask,
+        blocksize=args.blocksize, sparse_tiles=args.sparse, temp_folder=args.temp_folder, nodata_mask=args.nodata_mask,
         mosaic_name=args.mosaic, split_px=args.split, stac=args.stac, stac_datetime=args.stac_date, bands=args.bands, drop_opaque_alpha=args.drop_opaque_alpha, to_8bit=args.to_8bit or "", set_nodata=args.set_nodata,
         multithread=not args.single_thread, cache_mb=args.cache_mb, files_at_once=args.files_at_once,
     )

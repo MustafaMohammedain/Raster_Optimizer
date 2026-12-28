@@ -139,9 +139,10 @@ function wireEvents() {
       if (el.type === 'checkbox') S.form[k] = el.checked;
       else if (el.type === 'range' || el.type === 'number' || k === 'blocksize' || k === 'compress_blocksize') {
         S.form[k] = el.value === '' ? '' : Number(el.value);
+        if (k === 'max_z_error' && !(S.form[k] > 0)) S.form[k] = '';     // empty, or the "0" of "0.5": not lossless, not ready yet
       } else S.form[k] = el.value;
       // the same error in the other unit, for a raster in metres
-      if (k === 'max_z_error_unit') S.form.max_z_error = Number((Number(S.form.max_z_error || 0) * (el.value === 'cm' ? 100 : 0.01)).toPrecision(12));
+      if (k === 'max_z_error_unit' && S.form.max_z_error !== '') S.form.max_z_error = Number((Number(S.form.max_z_error || 0) * (el.value === 'cm' ? 100 : 0.01)).toPrecision(12));
       if (['zlevel','zstd_level','jpeg_quality','max_z_error','max_z_error_unit','keep_lossless_lerc','fourth_band','nodata_mask','predictor','blocksize','overviews','compress_tiled','compress_blocksize','compress_overviews','pixel_size_enabled','pixel_size'].includes(k)) markDryRunStale();
       if (k === 'recursive' || k === 'folder_filter') refreshFolders();
       if (k === 'output_folder' || k === 'same_folder') refreshDisk();
@@ -151,6 +152,17 @@ function wireEvents() {
       scheduleSaveForm();
       if (['pixel_size_enabled', 'pixel_size', 'mask_black', 'clip_enabled', 'compression', 'max_z_error', 'max_z_error_unit', 'keep_lossless_lerc', 'nodata_mask', 'predictor', 'resampling', 'compress_resampling'].includes(k)) renderQueue();
     });
+  });
+
+  // Number fields: shown as typed until they are left; "0,5" is 0.5; the wheel scrolls the panel, not the number
+  $$('input[type="number"]').forEach(el => {
+    el.addEventListener('blur', () => syncFormToDom());
+    el.addEventListener('beforeinput', e => {
+      if (e.data == null || !e.data.includes(',')) return;
+      e.preventDefault();
+      document.execCommand('insertText', false, e.data.replace(',', '.'));
+    });
+    el.addEventListener('wheel', () => { if (el === document.activeElement) el.blur(); }, { passive: true });
   });
 
   $('#btnDryRun').onclick = runDryRun;
@@ -507,6 +519,7 @@ async function boot() {
     if (![256, 512, 1024].includes(Number(S.form.compress_blocksize))) S.form.compress_blocksize = 512;
     if (!['auto', '1', '2', '3'].includes(String(S.form.predictor))) S.form.predictor = 'auto';
     if (!['IF_SAFER', 'YES', 'NO'].includes(String(S.form.bigtiff))) S.form.bigtiff = 'IF_SAFER';
+    if (S.form.max_z_error === '' && LERC.has(S.form.compression)) Object.assign(S.form, { max_z_error: 1, max_z_error_unit: 'cm' });
     if (S.form.max_z_error == null || S.form.max_z_error === '' || !isFinite(Number(S.form.max_z_error)) || Number(S.form.max_z_error) < 0) S.form.max_z_error = 0;
     // One-time repair of settings saved by early development builds, where a Compress run
     // saved its own values over the COG settings of the same name and could switch COG

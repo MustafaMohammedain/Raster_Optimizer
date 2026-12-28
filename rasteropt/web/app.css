@@ -272,10 +272,9 @@ input[type="number"]::-webkit-inner-spin-button,input[type="number"]::-webkit-ou
 .seg button.on::after{content:"";position:absolute;left:28%;right:28%;bottom:3px;height:3px;border-radius:3px;background:var(--mark)}
 .seg button.on b{font-weight:650}
 .seg button:disabled{opacity:.4;cursor:not-allowed}
-.seg.codec-seg{grid-auto-flow:row;grid-template-columns:repeat(15,minmax(0,1fr))}
-.seg.codec-seg button{padding:4px 4px}
-.seg.codec-seg button:nth-child(-n+5){grid-column:span 3}
-.seg.codec-seg button:nth-child(n+6){grid-column:span 5}
+/* five in a row; fewer share the row, and none is narrower than its name */
+.seg.codec-seg{display:flex;flex-wrap:wrap}
+.seg.codec-seg button{flex:1 1 calc(20% - 2px);min-width:max-content;padding:4px 4px}
 .seg.codec-seg button b{font-size:var(--fs-1)}
 
 .slider-top{display:flex;align-items:center;gap:6px}
@@ -416,17 +415,17 @@ main.work>.batchbar{grid-column:1;grid-row:2}
 .rowprog{display:flex;flex-direction:column;gap:5px;min-width:0;width:100%}
 .rp-stage{font-size:var(--fs-2);font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rowprog .bar{height:5px}
-@container (max-width:880px){
-  .qhead,.qrow{grid-template-columns:42px minmax(140px,2fr) 78px minmax(100px,.9fr) minmax(110px,1.1fr) 36px}
+@container (max-width:620px){.utabs{flex-wrap:wrap;gap:8px;padding-top:8px;padding-bottom:8px}}
+@container (max-width:960px){
+  .qhead,.qrow{grid-template-columns:42px minmax(140px,2fr) 78px minmax(142px,.9fr) minmax(110px,1.1fr) 36px}
   .qhead>span:nth-child(3),.qrow>.q-type{display:none}
-  .fc-acts .fc-txt,.fc-acts .fc-rm{display:none}
+  .fc-acts .fc-ic,.fc-acts .fc-rm{display:none}      /* all of them are in the row menu */
   .fc-acts .fc-more{display:inline-flex}
   .fc-acts{opacity:1}
 }
-@container (max-width:640px){
+@container (max-width:700px){
   .qhead,.qrow{grid-template-columns:42px minmax(120px,1fr) minmax(96px,auto) 36px}
   .qhead>span:nth-child(4),.qrow>.q-size,.qhead>span:nth-child(5),.qrow>.q-plan{display:none}
-  .sum-strip,.drop-zone{display:none}
 }
 @container (max-width:420px){
   .qhead{display:none}
@@ -440,13 +439,19 @@ main.work>.batchbar{grid-column:1;grid-row:2}
 .sum-tile{display:flex;flex-direction:column;gap:2px;min-width:0;padding:13px 16px;border-radius:14px;background:var(--surface-2)}
 .sum-tile>span{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-2);color:var(--muted)}
 .sum-tile>b{font-size:var(--fs-5);font-weight:650;color:var(--text);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
-.sum-tile>small{font-size:var(--fs-2);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sum-tile>small{font-size:var(--fs-2);line-height:1.35;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
 .sum-tile>small.warn{color:var(--warn)}
 .sum-tile.ok{background:var(--ok-soft)} .sum-tile.ok>*{color:var(--ok)}
 .sum-tile.warn{background:var(--warn-soft)} .sum-tile.warn>*{color:var(--warn)}
 .sum-tile.err{background:var(--err-soft)} .sum-tile.err>*{color:var(--err)}
 .drop-zone{flex:none;min-height:48px;margin:12px 18px 16px;padding:8px 14px;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 16px;
   border:1.5px dashed var(--line-strong);border-radius:14px;color:var(--muted);font-size:var(--fs-3);text-align:center}
+@container (max-width:920px){
+  .sum-tile{padding:12px 14px}
+  .sum-tile>b{font-size:var(--fs-4)}
+}
+@container (max-width:640px){.sum-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-height:860px){@container (max-width:640px){.drop-zone{display:none}}}
 @media (max-height:620px){.sum-strip,.drop-zone{display:none}}
 @media (max-height:420px){.qhead{display:none}}
 
@@ -572,21 +577,31 @@ details.adv-sub[open]>summary{border-bottom:1px solid var(--rule)}
 
 
 /* batch bar: the "player" of the batch - totals, progress, the one Run button */
-.batchbar{display:flex;align-items:center;gap:16px;min-height:80px;padding:12px 14px 12px 22px;position:relative;z-index:5}
-.bb-sum{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.batchbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;min-height:80px;padding:12px 14px 12px 22px;position:relative;z-index:5;container-type:inline-size}
+.bb-sum{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 240px}
 .bb-sum b{font-size:var(--fs-4);font-weight:700;color:var(--text);letter-spacing:-.005em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bb-sum span{font-size:var(--fs-3);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.batchbar .runprog{flex:1;min-width:0;padding:0;border:0;flex-direction:row;align-items:center;gap:20px}
+.batchbar .runprog{flex:1 1 260px;min-width:0;padding:0;border:0;flex-direction:row;align-items:center;gap:20px}
 .batchbar.running .bb-sum{display:none}
 .pg-bars{flex:1;min-width:0;display:grid;grid-template-columns:auto minmax(60px,1fr) 44px;align-items:center;gap:6px 12px}
-.pg-l{font-size:var(--fs-2);color:var(--muted)}
+.pg-l{font-size:var(--fs-2);color:var(--muted);white-space:nowrap}
 .pg-n{font-size:var(--fs-2);font-weight:650;color:var(--text);text-align:right}
 .pg-bars .bar{height:8px}
 .pg-bars .bar.all>i{background:var(--brand)}
 .pg-name{flex:0 1 240px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.pg-name.long{flex-basis:290px}             /* "File 2 of 12 · Step 3 of 5 · Looking for empty tiles" */
 .pg-name b{font-size:var(--fs-3);font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pg-name>span{font-size:var(--fs-2);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .batchbar .runprog:not([hidden])~.runhint{display:none}
+/* no room for the name beside the bars: it goes above them, and the bars get a row of their own beside two buttons */
+@container (max-width:900px){
+  .batchbar .runprog{flex-direction:column-reverse;align-items:stretch;gap:8px}
+  .pg-name,.pg-name.long{flex:none}
+  .batchbar:has(.qnext:not([hidden])) .runprog{flex-basis:100%}
+  .batchbar .qnext{flex:1 1 auto}
+}
+@container (min-width:900.02px) and (max-width:1060px){.batchbar:has(.qnext:not([hidden])) .pg-name{flex-basis:170px}}
+@container (max-width:540px){.batchbar .bigbtn{flex:1 1 auto}}
 .runhint{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:46%}
 .runhint:empty{display:none}
 .rh{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 10px;border-radius:var(--r-ctl);font-size:var(--fs-2);background:var(--warn-soft);color:var(--warn);min-height:32px}
@@ -627,6 +642,21 @@ table.tbl{width:100%;border-collapse:collapse;font-size:var(--fs-3)}
 .sbar-inline{width:64px;height:6px;border-radius:999px;background:var(--raised);overflow:hidden;display:inline-block;vertical-align:middle;margin-left:6px}
 .sbar-inline>i{display:block;height:100%;background:var(--ok-fill);border-radius:999px}
 tr.best td{background:var(--ok-soft)}
+/* results in a narrow window: first without the small bars, then name on top and the figures in a line below */
+@container (max-width:860px){
+  #paneResults .tbl th,#paneResults .tbl td{padding-left:9px;padding-right:9px}
+  #paneResults .sbar-inline{display:none}
+}
+@container (max-width:690px){
+  #paneResults .tbl thead{display:none}
+  #paneResults .tbl,#paneResults .tbl tbody{display:block}
+  #paneResults .tbl tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:11px 14px;border-bottom:1px solid var(--rule)}
+  #paneResults .tbl tr:last-child{border-bottom:0}
+  #paneResults .tbl td{padding:0;border:0}
+  #paneResults .tbl td:first-child{flex:1 1 100%}
+  #paneResults .tbl td:nth-child(4)::before{content:"\2192";margin-right:14px;color:var(--muted)}
+  #paneResults .tbl td:last-child{margin-left:auto}
+}
 
 .empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;padding:44px 24px;text-align:center;color:var(--muted)}
 .empty.fill{flex:1;min-height:100%}

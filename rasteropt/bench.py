@@ -25,7 +25,7 @@ import shutil
 import tempfile
 import time
 
-from . import verify
+from . import leftovers, verify
 from .common import DTYPE_BYTES, drive_kind, file_size_bytes, fmt_bytes
 
 gdal = None     # injected by rasteropt.worker
@@ -393,6 +393,7 @@ def run_speed(cfg, fb):
 
     vrt = os.path.join(out_dir, "~rasteropt_speedtest.vrt")
     out = os.path.join(out_dir, "~rasteropt_speedtest.tif")
+    leftovers.note(vrt, out)
     saved = {k: gdal.GetConfigOption(k) for k in ("GDAL_NUM_THREADS", "GDAL_TIFF_OVR_BLOCKSIZE")}
     old_cache = gdal.GetCacheMax()
 

@@ -5,6 +5,77 @@ All notable changes to Raster Optimizer and its QGIS plugin. Versions follow
 
 ## Unreleased
 
+### Very large images
+- **Clipping an image with transparency no longer copies it.** Only the windows on the clip line are rewritten, the
+  inside is read from the source and the outside is skipped. This is used at any size. A new pixel size, the
+  black-border mask, "all touched" and rotated rasters still use the warp; the log says why.
+- **Large DEMs and DSMs go the same way, from 500 megapixels on.** Before, the whole crop was copied first, 2.6 TB for a DSM
+  of 842,975 x 835,537 px, or a warp took over that would have run for days. A test DSM of that size, with 0.1 % data, took
+  1 min 53 s with a clip on a 2-core machine. A dense one of 528 megapixels took 20 s instead of 29 s.
+- **LERC: NoData is checked while the tiles are written**, in the overviews too, not in a second pass over both files.
+- **Empty parts are skipped, with or without a clip.** From 500 megapixels on, fully transparent tiles are found from
+  their bytes, and the overviews are built only where there is image, on all processor cores.
+- **The COG is written on all processor cores.** GDAL encodes the tiles that hold image, several at a time, and the
+  empty tile only once. The file is the same as the one GDAL's COG driver writes, byte for byte.
+- **The original is read once instead of twice.** The full-size tiles are made while the overviews are, and wait in the
+  temporary folder. The file stays the same, byte for byte. In a simulation of a drive at 30 MB/s a clip took 53 s instead
+  of 88 s, on a local drive 40 s instead of 49 s. When the space for it is missing, the original is read twice as before.
+- **Empty JPEG tiles are recognised by their size, start and end** instead of being read in full. The search took 49 of
+  108 minutes for a 72 GB ortho on a network drive; in a simulation of that drive it is 14 times faster.
+- **The size estimate works for them.** Its samples come from the parts that hold image, and empty tiles are counted. It
+  took 3 s and said 6.72 GB for a file of 6.75 GB; before, it never ended with a clip on a file of that size, and was 40 %
+  too low on a smaller one.
+- **The space on the drive is checked before the long steps**, with room for the temporary files. A run that cannot fit
+  stops with the numbers instead of failing at the end.
+- **Temporary rasters go to a local drive when the output is on a network drive** and there is room. `--temp-folder`
+  on the command line sets another folder. When the output drive is too full for them, another local drive is used.
+- **Too little memory makes a run slower, not fail.** The piece that found none is done again on its own, and fewer run at
+  the same time from then on. A thread that cannot start any more is done without.
+- **The steps and the time left are shown for large files**: "Step 3 of 5 · Building overviews", "About 12 min left in this
+  step". The time comes from the speed of that step on that file, after its first 20 seconds. In tests of 1 to 3 minutes per
+  step it was off by at most an eighth of the step, and for dense DSMs by a sixth, too much. Smaller files show no time.
+- On a 2-core machine, an ortho of 477,328 x 1,566,684 px that is almost all empty took 7 min 55 s with a clip. A
+  11.7-gigapixel one with 4.9 % image took 57 s.
+- **A clip layer in another coordinate system follows the curve of its edges.** It was off by up to 0.3 m along a 6 km
+  edge. DEMs too.
+- **A clip keeps the holes of an internal mask.** They came out opaque.
+
+### Fixed
+- **The HTML report shows what each file was written with.** It showed the settings of the last group of files, or, after a
+  restart, whatever was set by then. Each file now has its compression in the table.
+- **Rasters with settings of their own no longer lose or overwrite files in a batch.** They run as a group of their own, and
+  a group did not know what the others read and write (since 1.1.0). With "Overwrite", two rasters of the same name in
+  different folders ended up in one output, and with an empty suffix an original in the output folder could be replaced; with
+  "Skip" the second one was left out. Now every raster gets an output of its own, and no original in the list is written to.
+- **A group that fails no longer ends the batch.** The groups after it were silently left out.
+- **Settings changed during a run are for the next run.** Groups that had not started yet took them over.
+- **A raster that is in the list itself and in a folder of the list is written once**, with its own settings.
+- **The results of a batch stay listed when files added during it run next**, and a warning no longer hides whether a raster was
+  written. Of several rasters with the same name only the one being written is marked.
+- **Numbers can be typed again.** In the LERC max error, typing "0.5" or clearing the field switched to lossless and hid the
+  field, and "1.05" became 15; in the pixel size, "0.05" became 5. A comma works as the decimal point. With Lossy, the run
+  waits for an error above 0.
+- **Nothing overlaps when the window is small.** The row buttons lay on the status, the progress on the file name, and
+  buttons and numbers were cut off. All views fit now from 380 px wide on; the row buttons move into the "..." menu.
+- **The batch bar, the number of files and the time cover the whole run.** With files of different settings they covered
+  only the group at work: 100 % while the last file was at 11 %.
+- **Temporary files are removed after a forced stop, a crash or a power cut too**, at the latest when the next run or the
+  app starts. The log says how much was removed.
+- **A finished file is not thrown away when the output cannot be replaced**, for example because it is open in QGIS. It
+  stays next to it under a name with the time.
+- **Averages in overviews of DEMs are exact when a size is odd.** GDAL's own overviews miss a part of a pixel in one row out of
+  256; on rough ground that was up to 0.6 m. For rasters from 500 megapixels on.
+- **No dark dotted edge in the overviews of JPEG files with transparency.** From the second level on, about 12 % of the
+  pixels along the edge were almost black (GDAL 3.13, in 1.3.0 and before). The full-size image was always right.
+- **"Non-square pixels" goes by the size on the ground.** An ortho in degrees with square pixels always got this warning,
+  because one degree east is shorter than one degree north.
+- **A new version no longer runs the engine of an older copy.** When the saved GDAL was the Python inside another
+  Raster Optimizer folder, its engine was used as well.
+- **"No GDAL engine selected" no longer stays under the clip layer** when the app starts with a saved clip and GDAL is
+  still being looked for.
+- **Choosing a clip for the next raster no longer marks the running one as out of bounds**, or offers to remove it. A
+  raster that is already written stays shown as done.
+
 ### Downloads
 - The release page starts with a **Download for Windows** button and says where QGIS and RustGIS users get the
   plugin. The website and the README lead to the same downloads.

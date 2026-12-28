@@ -339,7 +339,19 @@ _SAMPLE_SIZE = 256
 _SAMPLE_SECONDS = 5.0
 
 
-def sample_differs(src, path, codec, max_z_error=0.0, cancelled=None):
+def _sample_windows(w, h, rects):
+    """Up to 25 places to compare: a 5 x 5 grid over the raster, row by row so that strips are decoded once, or spread
+    over ``rects``, the parts of a mostly empty raster that hold data."""
+    size_x, size_y = min(_SAMPLE_SIZE, w), min(_SAMPLE_SIZE, h)
+    if rects:
+        squares = sorted({(y // 2048, x // 2048) for x0, y0, x1, y1 in rects for y in range(y0, y1, 2048) for x in range(x0, x1, 2048)})
+        places = [squares[i * len(squares) // 25] for i in range(25)] if len(squares) > 25 else squares
+        return [(min(x * 2048 + 896, w - size_x), min(y * 2048 + 896, h - size_y), size_x, size_y) for y, x in places]
+    return [(x, y, size_x, size_y) for y in sorted({round(j * (h - size_y) / 4) for j in range(5)})
+            for x in sorted({round(i * (w - size_x) / 4) for i in range(5)})]
+
+
+def sample_differs(src, path, codec, max_z_error=0.0, cancelled=None, rects=None):
     """Compare up to 25 windows of the written file with ``src``, pixel by pixel.
 
     GDAL can fail to encode a tile, print an error and still return a dataset: the file then has the right
@@ -351,34 +363,33 @@ def sample_differs(src, path, codec, max_z_error=0.0, cancelled=None):
         return 'the written file cannot be opened'
     codec = str(codec).upper()
     w, h = src.RasterXSize, src.RasterYSize
-    size_x, size_y = min(_SAMPLE_SIZE, w), min(_SAMPLE_SIZE, h)
     start = time.time()
+    alone = getattr(gdal, 'SetThreadLocalConfigOption', lambda *_: None)
+    alone('GDAL_NUM_THREADS', '1')                  # small windows; else GDAL warns once for each file it opens
     try:
-        # corners, edges and centre: a 5 x 5 grid, row by row so that strips are decoded once
-        for y in sorted({round(j * (h - size_y) / 4) for j in range(5)}):
-            for x in sorted({round(i * (w - size_x) / 4) for i in range(5)}):
-                if (cancelled is not None and cancelled()) or time.time() - start > _SAMPLE_SECONDS:
-                    return None
-                window = (x, y, size_x, size_y)
-                for i in range(1, min(src.RasterCount, out.RasterCount) + 1):
-                    sb, ob = src.GetRasterBand(i), out.GetRasterBand(i)
-                    if codec in ('JPEG', 'WEBP'):
-                        a, b = sb.ReadRaster(*window), ob.ReadRaster(*window)
-                        mask = ob.GetMaskBand().ReadRaster(*window)
-                        bad = max(a) - min(a) > 32 and max(b) == min(b) and min(mask) == 255
-                    elif codec in LERC_FAMILY:
-                        a, b = (array.array('d', band.ReadRaster(*window, buf_type=gdal.GDT_Float64)) for band in (sb, ob))
-                        slack = max_z_error * 1.001
-                        # pixels outside the mask do not count: LERC stores 0 under full transparency, and
-                        # NoData pixels have a check of their own
-                        bad = any(m and abs(p - q) > slack + 1e-6 * abs(p)                        # NaN: never
-                                  for p, q, m in zip(a, b, sb.GetMaskBand().ReadRaster(*window)))
-                    else:
-                        bad = sb.ReadRaster(*window) != ob.ReadRaster(*window)
-                    if bad:
-                        return 'band {} differs from the source near column {}, row {}'.format(
-                            i, x + size_x // 2, y + size_y // 2)
+        for window in _sample_windows(w, h, rects):
+            if (cancelled is not None and cancelled()) or time.time() - start > _SAMPLE_SECONDS:
+                return None
+            for i in range(1, min(src.RasterCount, out.RasterCount) + 1):
+                sb, ob = src.GetRasterBand(i), out.GetRasterBand(i)
+                if codec in ('JPEG', 'WEBP'):
+                    a, b = sb.ReadRaster(*window), ob.ReadRaster(*window)
+                    mask = ob.GetMaskBand().ReadRaster(*window)
+                    bad = max(a) - min(a) > 32 and max(b) == min(b) and min(mask) == 255
+                elif codec in LERC_FAMILY:
+                    a, b = (array.array('d', band.ReadRaster(*window, buf_type=gdal.GDT_Float64)) for band in (sb, ob))
+                    slack = max_z_error * 1.001
+                    # pixels outside the mask do not count: LERC stores 0 under full transparency, and
+                    # NoData pixels have a check of their own
+                    bad = any(m and abs(p - q) > slack + 1e-6 * abs(p)                            # NaN: never
+                              for p, q, m in zip(a, b, sb.GetMaskBand().ReadRaster(*window)))
+                else:
+                    bad = sb.ReadRaster(*window) != ob.ReadRaster(*window)
+                if bad:
+                    return 'band {} differs from the source near column {}, row {}'.format(
+                        i, window[0] + window[2] // 2, window[1] + window[3] // 2)
     finally:
+        alone('GDAL_NUM_THREADS', None)
         out = None
     return None
 
